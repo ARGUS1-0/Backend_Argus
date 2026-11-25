@@ -2,6 +2,7 @@ package org.acme.domain.entity;
 
 import jakarta.persistence.*;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 
 @Entity
 @Table(name = "notification_logs")
@@ -26,6 +27,12 @@ public class NotificationLog {
     @Column(name = "provider_response", columnDefinition = "text")
     public String providerResponse;
 
-    @Column(name = "dispatched_at", insertable = false, updatable = false)
+    /** UTC. Lo asigna la aplicación: la tabla que crea Hibernate no tiene DEFAULT. */
+    @Column(name = "dispatched_at", updatable = false)
     public LocalDateTime dispatchedAt;
+
+    @PrePersist
+    void assignTimestamp() {
+        if (dispatchedAt == null) dispatchedAt = LocalDateTime.now(ZoneOffset.UTC);
+    }
 }

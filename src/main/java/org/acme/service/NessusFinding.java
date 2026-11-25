@@ -80,19 +80,26 @@ public class NessusFinding {
     public Asset asset;
     public AssetResolution assetResolution = AssetResolution.NOT_CHECKED;
 
+    /**
+     * La severidad de la IA queda PENDING: la define el RiskEvaluator. El riesgo de Nessus va en scannerRisk
+     * y es lo que el dashboard muestra como severidad provisional.
+     */
     public Vulnerability toEntity(ObjectMapper objectMapper) {
         Vulnerability entity = new Vulnerability();
         entity.cveId = cveId;
         entity.title = truncate(stix.name, 255);
         entity.cvssScore = cvssScore;
-        entity.iaSeverityLabel = toSeverity(riskLevel);
+        entity.scannerRisk = scannerSeverity(riskLevel);
+        entity.technology = TechnologyClassifier.classify(entity.title, port);
+        entity.solution = solution;
         entity.stixPayload = objectMapper.valueToTree(stix);
         if (asset != null) entity.assets.add(asset);
         return entity;
     }
 
-    private static Vulnerability.Severity toSeverity(Risk risk) {
-        if (risk == null || risk == Risk.NONE) return Vulnerability.Severity.PENDING;
+    /** Riesgo de Nessus como severidad del dominio; null si es None o desconocido. */
+    public static Vulnerability.Severity scannerSeverity(Risk risk) {
+        if (risk == null || risk == Risk.NONE) return null;
         return Vulnerability.Severity.valueOf(risk.name());
     }
 

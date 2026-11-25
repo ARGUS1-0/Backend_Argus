@@ -1,5 +1,5 @@
 ####
-# Runtime-only Dockerfile para sanitek_backend (Quarkus JVM, Java 21).
+# Runtime-only Dockerfile para argus_backend (Quarkus JVM, Java 21).
 # Requiere que ./mvnw package (o Cloud Build) haya generado target/quarkus-app/ antes.
 ####
 

@@ -1,19 +1,36 @@
-# Contrato Kafka: `vulnerabilities-ingest`
+# Contrato Kafka del pipeline ArgusTEC
 
-Flujo: `POST /api/v1/ingest/nessus` (CSV) → `NessusParserService` → `VulnerabilityEventFactory` → `NessusKafkaProducer` → tópico `vulnerabilities-ingest` → **Agente de IA** (consumer group propio).
+```
+POST /api/v1/ingest/nessus (CSV)
+  → NessusParserService → VulnerabilityEventFactory → NessusKafkaProducer (firma HMAC-SHA3-256)
+  → nessus-raw-events ─┬─► NessusRawEventConsumer (group argus-storage) → MySQL `vulnerabilities`
+                       └─► Enriquecimiento iTop + EPSS (pendiente) → enriched-vulns
+                             → RiskEvaluator + agente Claude (pendiente) → analyzed-risks
+                             → SlackNotifierClient (pendiente) → notifications
+```
+
+Los nombres de los tópicos están en `org.acme.messaging.KafkaTopics` y se crean en el job `kafka-init` de
+`docker-compose.messaging.yml`. El broker tiene `auto.create.topics.enable=false`, así que un nombre mal escrito
+falla en lugar de crear un tópico nuevo.
 
 ## Tópicos
 
-| Tópico | Particiones | Retención | Uso |
+| Tópico | Particiones | Retención | Productor → consumidores |
 |---|---|---|---|
-| `vulnerabilities-ingest` | 3 | 7 días | Un mensaje por hallazgo Nessus con riesgo Medium/High/Critical |
-| `vulnerabilities-ingest-dlq` | 1 | 30 días | El agente publica aquí los mensajes que no pueda procesar |
+| `nessus-raw-events` | 3 | 7 días | Parser Nessus → `argus-storage` (persistencia en MySQL) y enriquecimiento |
+| `nessus-raw-events-dlq` | 1 | 30 días | Mensajes que `argus-storage` no pudo procesar |
+| `enriched-vulns` | 3 | 7 días | Enriquecimiento (iTop + EPSS) → evaluación de riesgo |
+| `analyzed-risks` | 3 | 7 días | RiskEvaluator + agente Claude → notificador y persistencia |
+| `notifications` | 3 | 7 días | Avisos al custodio por Slack (reemplaza a RabbitMQ) |
 
-Bootstrap: `localhost:9092` desde el host, `kafka:29092` desde contenedores de la misma red de Docker Compose.
+Todos tienen `max.message.bytes` = 5 MiB. Bootstrap: `localhost:9092` desde el host y `kafka:29092` desde
+contenedores de la misma red de Docker Compose. Este documento detalla el formato de `nessus-raw-events`. Los
+formatos de las etapas siguientes se definen cuando se implementen.
 
-## Registro
+## Registro de `nessus-raw-events`
 
-- **Key** (string): `nessus:{plugin_id}:{host_ip}:{port}`. Es estable por hallazgo: los re-escaneos del mismo hallazgo caen en la misma partición, en orden, y el agente puede deduplicar por key.
+- **Key** (string): `nessus:{plugin_id}:{host_ip}:{port}`. Es estable por hallazgo: los re-escaneos del mismo
+  hallazgo caen en la misma partición y en orden. También es la columna `vulnerabilities.finding_key`.
 - **Headers** (UTF-8), para filtrar sin deserializar:
 
 | Header | Valor |
@@ -24,8 +41,28 @@ Bootstrap: `localhost:9092` desde el host, `kafka:29092` desde contenedores de l
 | `stix-spec-version` | `2.1` |
 | `argus-source` | `nessus` |
 | `argus-scan-id` | UUID compartido por todos los eventos del mismo CSV |
+| `argus-signature-alg` | `hmac-sha3-256` |
+| `argus-signature` | HMAC-SHA3-256 en hexadecimal (64 caracteres) de los **bytes exactos** del value |
 
-- **Value**: JSON con este formato (los campos sin valor se omiten, nunca se envían como `null`). Ejemplo real: Redis sin contraseña en `argus1`:
+### Firma HMAC-SHA3-256
+
+La llave es `ARGUS_HMAC_KEY` (variable de entorno, mínimo 32 bytes, nunca en el repo). En producción es
+obligatoria y la app no arranca sin ella. En `dev`/`test` hay un valor local por defecto en
+`application.properties`, que no sirve para GCP.
+
+Todo consumidor debe verificar la firma **antes** de parsear el JSON, sobre los bytes tal como llegaron (no sobre
+un JSON re-serializado). Si no coincide, el mensaje se descarta o se manda a la DLQ.
+
+```python
+import hmac, hashlib
+expected = hmac.new(KEY, msg.value(), hashlib.sha3_256).hexdigest()
+ok = hmac.compare_digest(expected, headers["argus-signature"].lower())
+```
+
+### Value
+
+JSON con este formato (los campos sin valor se omiten, nunca se envían como `null`). Ejemplo real: Redis sin
+contraseña en `argus1`:
 
 ```json
 {
@@ -97,28 +134,52 @@ Filtro: solo se publican hallazgos con riesgo ≥ `argus.nessus.min-risk` (por d
 
 ## Garantías del productor
 
-`acks=all` + `enable.idempotence=true`: el endpoint responde `202` solo cuando el broker confirmó todos los registros, y los reintentos no generan duplicados. La entrega hacia el consumidor es **at-least-once**, así que el agente debe ser idempotente usando `event_id` o la key.
+`acks=all` + `enable.idempotence=true`: el endpoint responde `202` solo cuando el broker confirmó todos los registros, y los reintentos no generan duplicados. La entrega hacia los consumidores es **at-least-once**, así que todo consumidor debe ser idempotente usando `event_id` o la key.
+
+## Persistencia en MySQL (`argus-storage`)
+
+`NessusRawEventConsumer` lee `nessus-raw-events` con su propio consumer group, así que no compite con el
+enriquecimiento ni con el agente. Por cada mensaje:
+
+1. Verifica `argus-signature-alg`, `argus-signature`, `schema_version` 1.x, `event_type` y que el bundle traiga un `vulnerability`.
+   Si algo falla, el mensaje va a `nessus-raw-events-dlq` sin reintentos.
+2. Hace un upsert en `vulnerabilities` por `finding_key` (la key de Kafka, con restricción `UNIQUE`):
+   - Si es nuevo, inserta con `ia_severity_label = PENDING`, porque la severidad la define el RiskEvaluator y no Nessus.
+   - Si es un re-escaneo, actualiza `stix_payload`, CVSS, `last_scan_id` y `last_seen_at`. Un hallazgo `RESOLVED`
+     que Nessus vuelve a detectar pasa a `OPEN`. `FALSE_POSITIVE` no se toca.
+   - Si es una re-entrega (mismo `event_id`) o un evento más viejo que `last_seen_at`, se ignora.
+   - Si `finding.asset.resolution = MATCHED`, se enlaza el activo en `asset_vulnerabilities`.
+3. Si MySQL falla, reintenta 5 veces con backoff exponencial y después manda el mensaje a la DLQ.
+
+`stix_payload` guarda el **bundle STIX completo** (identity, vulnerability, infrastructure, ip y relationships).
+
+Los mensajes de la DLQ llevan los headers originales más `dead-letter-reason`, `dead-letter-cause`,
+`dead-letter-topic`, `dead-letter-partition` y `dead-letter-offset`. Para re-procesarlos, re-publícalos en
+`nessus-raw-events` con sus headers originales: la firma sigue siendo válida.
 
 ## Versionado
 
-Los cambios compatibles (agregar campos) mantienen `1.0`. Los cambios incompatibles suben `argus-schema-version`. El agente debe ignorar los campos que no conozca y mandar a la DLQ las versiones mayores que no soporte.
+Los cambios compatibles (agregar campos) mantienen `1.0`. Los cambios incompatibles suben `argus-schema-version`. Los consumidores deben ignorar los campos que no conozcan y mandar a la DLQ las versiones mayores que no soporten.
 
 ## Consumidor de referencia (Python)
 
+Para el enriquecimiento o el agente, cada uno con su propio `group.id`:
+
 ```python
 # pip install confluent-kafka stix2
-import json
+import hashlib, hmac, json, os
 from confluent_kafka import Consumer, Producer
 import stix2
 
+KEY = os.environ["ARGUS_HMAC_KEY"].encode()
 consumer = Consumer({
     "bootstrap.servers": "localhost:9092",
-    "group.id": "argus-ai-agent",
+    "group.id": "argus-enrichment",
     "auto.offset.reset": "earliest",
     "enable.auto.commit": False,
 })
 dlq = Producer({"bootstrap.servers": "localhost:9092"})
-consumer.subscribe(["vulnerabilities-ingest"])
+consumer.subscribe(["nessus-raw-events"])
 
 while True:
     msg = consumer.poll(1.0)
@@ -126,26 +187,49 @@ while True:
         continue
     headers = {k: v.decode() for k, v in (msg.headers() or [])}
     try:
+        expected = hmac.new(KEY, msg.value(), hashlib.sha3_256).hexdigest()
+        if headers.get("argus-signature-alg") != "hmac-sha3-256" or \
+                not hmac.compare_digest(expected, headers.get("argus-signature", "").lower()):
+            raise ValueError("invalid HMAC-SHA3-256 signature")
         if not headers.get("argus-schema-version", "").startswith("1."):
             raise ValueError("unsupported schema version")
         event = json.loads(msg.value())
         bundle = stix2.parse(event["stix"], allow_custom=True)
         vuln = next(o for o in bundle.objects if o.type == "vulnerability")
-        # -> agente de IA: vuln + event["finding"] (host, cvss, criticidad del activo)
+        # -> enriquecer con iTop + EPSS y publicar en "enriched-vulns"
     except Exception as exc:
-        dlq.produce("vulnerabilities-ingest-dlq", msg.value(), key=msg.key(),
+        dlq.produce("nessus-raw-events-dlq", msg.value(), key=msg.key(),
                     headers=list((msg.headers() or [])) + [("error", str(exc).encode())])
         dlq.flush()
     consumer.commit(msg)
 ```
 
-## Probar localmente
+## Probar y validar localmente
 
 ```bash
 docker compose -f docker-compose.messaging.yml up -d kafka kafka-init kafka-ui mysql
 ./mvnw quarkus:dev
 curl -F "file=@src/test/java/org/acme/resources/nessus_sample.csv" http://localhost:8081/api/v1/ingest/nessus
-# Ver mensajes: http://localhost:8090 (Kafka UI) o:
+
+# Mensajes: http://localhost:8090 (Kafka UI) o:
 docker exec argus-kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 \
-  --topic vulnerabilities-ingest --from-beginning --property print.key=true --property print.headers=true
+  --topic nessus-raw-events --from-beginning --property print.key=true --property print.headers=true
+# Lag del consumidor de persistencia (debe llegar a 0):
+docker exec argus-kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 \
+  --describe --group argus-storage
+# Filas guardadas:
+docker exec argus-mysql mysql -uargus -pargus_local argus_db \
+  -e "SELECT finding_key, title, cvss_score, last_scan_id FROM vulnerabilities"
 ```
+
+Prueba automática de punta a punta. Verifica que existan los 5 tópicos, sube un CSV y comprueba las filas en
+MySQL, y manda un evento con firma falsa para confirmar que termina en la DLQ:
+
+```bash
+docker compose -f docker-compose.messaging.yml up -d kafka kafka-init mysql
+./mvnw verify -DskipITs=false
+```
+
+En Git Bash agrega `MSYS_NO_PATHCONV=1` antes de los `docker exec` para que no reescriba las rutas `/opt/...`.
+Si el puerto 3306 ya está ocupado (por ejemplo, por un MySQL de Windows), levanta MySQL con `MYSQL_HOST_PORT=3307`
+y exporta `DB_JDBC_URL=jdbc:mysql://localhost:3307/argus_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC`.

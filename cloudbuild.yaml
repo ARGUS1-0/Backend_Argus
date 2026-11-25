@@ -1,4 +1,4 @@
-# Cloud Build pipeline para sanitek_backend (Quarkus JVM)
+# Cloud Build pipeline para argus_backend (Quarkus JVM)
 #
 # Pasos:
 #   1. Maven empaqueta el proyecto (genera target/quarkus-app)

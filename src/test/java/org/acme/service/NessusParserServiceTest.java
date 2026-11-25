@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class NessusParserServiceTest {
     private static final Path SAMPLE = Path.of("src/test/java/org/acme/resources/nessus_sample.csv");
     private static final Path ARGUS1 = Path.of("src/test/resources/nessus/argus1_scan.csv");
+    private static final Path ARGUS1_XML = Path.of("src/test/resources/nessus/argus1_scan.nessus");
 
     private final NessusParserService parser = new NessusParserService();
 
@@ -67,7 +68,8 @@ class NessusParserServiceTest {
 
         var entity = finding.toEntity(new ObjectMapper());
         assertEquals("Test finding", entity.title);
-        assertEquals("HIGH", entity.iaSeverityLabel.name());
+        assertEquals("HIGH", entity.scannerRisk.name());
+        assertEquals("PENDING", entity.iaSeverityLabel.name(), "la severidad de la IA la define el RiskEvaluator");
         assertEquals("Test finding", entity.stixPayload.get("name").asText());
     }
 
@@ -109,7 +111,9 @@ class NessusParserServiceTest {
         assertEquals("Redis Server Unprotected by Password Authentication", redis.stix.name);
         assertEquals("nessus-plugin", redis.stix.external_references.get(0).source_name);
         assertEquals("100634", redis.stix.external_references.get(0).external_id);
-        assertEquals("CRITICAL", redis.toEntity(new ObjectMapper()).iaSeverityLabel.name());
+        var redisEntity = redis.toEntity(new ObjectMapper());
+        assertEquals("CRITICAL", redisEntity.scannerRisk.name());
+        assertEquals("Redis", redisEntity.technology);
     }
 
     @Test
@@ -205,6 +209,97 @@ class NessusParserServiceTest {
         IOException error = assertThrows(IOException.class,
                 () -> parse("Plugin ID,Risk,Host,Port,Name\n1,High,10.0.0.1,abc,x\n"));
         assertTrue(error.getMessage().contains("record 1"));
+    }
+
+    @Test
+    void parsesNessusXmlExport() throws Exception {
+        var findings = parser.parse(ARGUS1_XML);
+
+        assertEquals(3, findings.size(), "None and Low items should be filtered out");
+
+        var redis = find(findings, "100634");
+        assertEquals("Redis Server Unprotected by Password Authentication", redis.stix.name);
+        assertEquals("10.128.0.5", redis.hostIp, "host-ip wins over the ReportHost name");
+        assertEquals("redis.argus.local", redis.hostName);
+        assertEquals(6379, redis.port);
+        assertEquals("tcp", redis.protocol);
+        assertEquals(NessusFinding.Risk.CRITICAL, redis.riskLevel, "severity attribute wins over risk_factor");
+        assertEquals(new BigDecimal("9.8"), redis.cvssScore);
+        assertEquals("3.0", redis.cvssVersion);
+        assertNull(redis.cveId);
+        assertEquals(2, redis.seeAlso.size());
+        assertTrue(redis.pluginOutput.contains("redis_version:3.2.0"));
+        assertTrue(redis.solution.startsWith("Enable the 'requirepass'"));
+
+        var redisCves = find(findings, "125855");
+        assertEquals("Redis 3.2.x < 3.2.13 Multiple Vulnerabilities", redisCves.name);
+        assertEquals("CVE-2018-11218", redisCves.cveId);
+        assertEquals(2, redisCves.cveIds.size());
+        assertEquals(NessusFinding.Risk.HIGH, redisCves.riskLevel);
+
+        var mongo = find(findings, "51192");
+        assertEquals("10.128.0.7", mongo.hostIp);
+        assertNull(mongo.hostName);
+        assertEquals(NessusFinding.Risk.MEDIUM, mongo.riskLevel);
+    }
+
+    @Test
+    void xmlAndCsvProduceTheSameFindingShape() throws Exception {
+        String xml = """
+                <?xml version="1.0"?>
+                <NessusClientData_v2><Report name="r"><ReportHost name="10.0.0.1">
+                <ReportItem port="443" protocol="tcp" severity="3" pluginID="12345" pluginName="Test finding">
+                <cvss_base_score>7.5</cvss_base_score><description>Long description</description>
+                </ReportItem></ReportHost></Report></NessusClientData_v2>
+                """;
+        String csv = "Plugin ID,CVE,CVSS v2.0 Base Score,Risk,Host,Protocol,Port,Name,Description\n"
+                + "12345,,7.5,High,10.0.0.1,tcp,443,Test finding,Long description\n";
+
+        var fromXml = parse(xml).get(0);
+        var fromCsv = parse(csv).get(0);
+
+        assertEquals(fromCsv.pluginId, fromXml.pluginId);
+        assertEquals(fromCsv.port, fromXml.port);
+        assertEquals(fromCsv.protocol, fromXml.protocol);
+        assertEquals(fromCsv.stix.name, fromXml.stix.name);
+        assertEquals(fromCsv.hostIp, fromXml.hostIp);
+        assertEquals(fromCsv.cvssScore, fromXml.cvssScore);
+        assertEquals(fromCsv.riskLevel, fromXml.riskLevel);
+        assertEquals(fromCsv.description, fromXml.description);
+    }
+
+    @Test
+    void derivesXmlRiskFromCvssWhenSeverityIsMissing() throws Exception {
+        var finding = parse("<NessusClientData_v2><Report><ReportHost name=\"10.0.0.2\">"
+                + "<ReportItem port=\"80\" protocol=\"tcp\" pluginID=\"7\" pluginName=\"x\">"
+                + "<cvss3_base_score>9.1</cvss3_base_score></ReportItem></ReportHost></Report></NessusClientData_v2>")
+                .get(0);
+        assertEquals(NessusFinding.Risk.CRITICAL, finding.riskLevel);
+        assertEquals("Critical", finding.risk);
+    }
+
+    @Test
+    void rejectsXmlThatIsNotANessusExport() {
+        IOException error = assertThrows(IOException.class, () -> parse("<html><body/></html>"));
+        assertTrue(error.getMessage().contains("NessusClientData_v2"));
+    }
+
+    @Test
+    void rejectsXmlWithExternalEntities() {
+        String xxe = """
+                <?xml version="1.0"?>
+                <!DOCTYPE r [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>
+                <NessusClientData_v2><Report><ReportHost name="10.0.0.1">
+                <ReportItem port="1" protocol="tcp" severity="4" pluginID="1" pluginName="x">
+                <description>&xxe;</description></ReportItem></ReportHost></Report></NessusClientData_v2>
+                """;
+        assertThrows(IOException.class, () -> parse(xxe));
+    }
+
+    @Test
+    void rejectsMalformedXml() {
+        IOException error = assertThrows(IOException.class, () -> parse("<NessusClientData_v2><Report>"));
+        assertTrue(error.getMessage().startsWith("Invalid Nessus XML"));
     }
 
     private List<NessusFinding> parse(String csv) throws IOException {

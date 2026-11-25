@@ -1,5 +1,7 @@
-package org.acme.service;
+package org.acme.messaging;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.smallrye.reactive.messaging.MutinyEmitter;
 import io.smallrye.reactive.messaging.annotations.OnOverflow;
 import io.smallrye.reactive.messaging.kafka.api.OutgoingKafkaRecordMetadata;
@@ -11,34 +13,42 @@ import org.eclipse.microprofile.reactive.messaging.Channel;
 import org.eclipse.microprofile.reactive.messaging.Message;
 
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
+import static org.acme.messaging.KafkaTopics.*;
+
 /**
- * Publishes vulnerability events (STIX 2.1 bundle + scan context) to the {@code vulnerabilities-ingest} topic.
+ * Publica los eventos de vulnerabilidad (bundle STIX 2.1 + contexto del escaneo) en {@code nessus-raw-events}.
  *
- * <p>Routing metadata is duplicated in Kafka headers so consumers can filter or reject by schema version
- * without deserializing the payload.
+ * <p>El JSON se serializa aquí, no en Kafka, para firmar con HMAC-SHA3-256 exactamente los bytes que viajan.
+ * Los metadatos de ruteo se repiten en headers para que los consumidores filtren sin deserializar.
  */
 @ApplicationScoped
 public class NessusKafkaProducer {
-    public static final String CHANNEL = "vulnerability-ingest";
-
-    static final String HEADER_CONTENT_TYPE = "content-type";
-    static final String HEADER_SCHEMA_VERSION = "argus-schema-version";
-    static final String HEADER_EVENT_TYPE = "argus-event-type";
-    static final String HEADER_STIX_VERSION = "stix-spec-version";
-    static final String HEADER_SOURCE = "argus-source";
-    static final String HEADER_SCAN_ID = "argus-scan-id";
+    public static final String CHANNEL = "nessus-raw-events-out";
 
     @Inject
     @Channel(CHANNEL)
     @OnOverflow(value = OnOverflow.Strategy.BUFFER, bufferSize = 256)
-    MutinyEmitter<VulnerabilityIngestEvent> emitter;
+    MutinyEmitter<byte[]> emitter;
 
-    /** Completes when the broker acknowledges the record (acks=all), fails if the send is nacked. */
+    @Inject
+    ObjectMapper objectMapper;
+
+    @Inject
+    EventSigner signer;
+
+    /** Completa cuando el broker confirma el registro (acks=all); falla si el envío es rechazado. */
     public CompletionStage<Void> publish(String key, VulnerabilityIngestEvent event) {
         if (event == null || event.stix == null) {
             throw new IllegalArgumentException("Event with a STIX bundle must not be null");
+        }
+        byte[] payload;
+        try {
+            payload = objectMapper.writeValueAsBytes(event);
+        } catch (JsonProcessingException ex) {
+            return CompletableFuture.failedFuture(ex);
         }
         String messageKey = (key == null || key.isBlank()) ? event.event_id : key;
 
@@ -49,13 +59,15 @@ public class NessusKafkaProducer {
         header(headers, HEADER_STIX_VERSION, "2.1");
         header(headers, HEADER_SOURCE, event.source == null ? null : event.source.scanner);
         header(headers, HEADER_SCAN_ID, event.scan_id);
+        header(headers, HEADER_SIGNATURE_ALG, EventSigner.ALGORITHM);
+        header(headers, HEADER_SIGNATURE, signer.sign(payload));
 
         OutgoingKafkaRecordMetadata<String> metadata = OutgoingKafkaRecordMetadata.<String>builder()
                 .withKey(messageKey)
                 .withHeaders(headers)
                 .build();
 
-        return emitter.sendMessage(Message.of(event).addMetadata(metadata)).subscribeAsCompletionStage();
+        return emitter.sendMessage(Message.of(payload).addMetadata(metadata)).subscribeAsCompletionStage();
     }
 
     private static void header(RecordHeaders headers, String name, String value) {

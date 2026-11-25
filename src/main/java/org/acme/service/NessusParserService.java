@@ -11,6 +11,7 @@ import org.apache.commons.csv.CSVParser;
 import org.apache.commons.csv.CSVRecord;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
+import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -27,12 +28,13 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Parsea exportaciones CSV de Nessus a hallazgos con su grafo STIX 2.1
+ * Parsea exportaciones de Nessus (CSV o XML .nessus) a hallazgos con su grafo STIX 2.1
  * (vulnerability + infrastructure + ip + relationships).
  *
  * <ul>
@@ -45,6 +47,7 @@ import java.util.regex.Pattern;
 @ApplicationScoped
 public class NessusParserService {
     static final int MAX_PLUGIN_OUTPUT = 4000;
+    private static final int XML_SNIFF_BYTES = 1024;
 
     private static final String[] CVSS_COLUMNS = {
             "CVSS v4.0 Base Score", "CVSS v3.0 Base Score", "CVSS v2.0 Base Score"};
@@ -58,24 +61,23 @@ public class NessusParserService {
     @ConfigProperty(name = "argus.nessus.min-risk", defaultValue = "MEDIUM")
     NessusFinding.Risk minRisk;
 
-    /** Lee un CSV UTF-8 de Nessus (con o sin BOM). Consume y cierra el stream. */
+    /**
+     * Lee un export de Nessus: CSV UTF-8 (con o sin BOM) o XML {@code .nessus} (NessusClientData_v2).
+     * El formato se detecta por el contenido, no por la extensión. Consume y cierra el stream.
+     */
     public List<NessusFinding> parse(InputStream input) throws IOException {
-        CSVFormat format = CSVFormat.RFC4180.builder()
-                .setHeader()
-                .setSkipHeaderRecord(true)
-                .setIgnoreEmptyLines(true)
-                .setIgnoreHeaderCase(true)
-                .setTrim(true)
-                .build();
-
         NessusFinding.Risk threshold = minRisk == null ? NessusFinding.Risk.MEDIUM : minRisk;
         Map<String, NessusFinding> findings = new LinkedHashMap<>();
-        try (CSVParser parser = CSVParser.parse(skipBom(input), format)) {
-            requireHeaders(parser);
-            for (CSVRecord row : parser) {
-                NessusFinding parsed = parseRow(row);
-                if (parsed.riskLevel == null || parsed.riskLevel.compareTo(threshold) < 0) continue;
-                findings.merge(aggregationKey(parsed), parsed, NessusParserService::mergeRows);
+        Consumer<NessusFinding> sink = parsed -> {
+            if (parsed.riskLevel == null || parsed.riskLevel.compareTo(threshold) < 0) return;
+            findings.merge(aggregationKey(parsed), parsed, NessusParserService::mergeRows);
+        };
+
+        try (BufferedInputStream buffered = new BufferedInputStream(input)) {
+            if (looksLikeXml(buffered)) {
+                NessusXmlReader.read(buffered, sink);
+            } else {
+                parseCsv(buffered, sink);
             }
         }
 
@@ -86,6 +88,37 @@ public class NessusParserService {
             NessusStixMapper.map(finding, timestamp);
         }
         return result;
+    }
+
+    private static void parseCsv(InputStream input, Consumer<NessusFinding> sink) throws IOException {
+        CSVFormat format = CSVFormat.RFC4180.builder()
+                .setHeader()
+                .setSkipHeaderRecord(true)
+                .setIgnoreEmptyLines(true)
+                .setIgnoreHeaderCase(true)
+                .setTrim(true)
+                .build();
+
+        try (CSVParser parser = CSVParser.parse(skipBom(input), format)) {
+            requireHeaders(parser);
+            for (CSVRecord row : parser) {
+                sink.accept(parseRow(row));
+            }
+        }
+    }
+
+    /** true si, tras el BOM y los espacios iniciales, el primer carácter es '<'. No consume el stream. */
+    private static boolean looksLikeXml(BufferedInputStream input) throws IOException {
+        input.mark(XML_SNIFF_BYTES);
+        try {
+            byte[] head = input.readNBytes(XML_SNIFF_BYTES);
+            int i = head.length >= 3 && (head[0] & 0xFF) == 0xEF && (head[1] & 0xFF) == 0xBB
+                    && (head[2] & 0xFF) == 0xBF ? 3 : 0;
+            while (i < head.length && Character.isWhitespace(head[i])) i++;
+            return i < head.length && head[i] == '<';
+        } finally {
+            input.reset();
+        }
     }
 
     public List<NessusFinding> parse(Path csvPath) throws IOException {
@@ -201,7 +234,7 @@ public class NessusParserService {
         return finding.pluginId + "|" + finding.hostIp + "|" + finding.port + "|" + finding.protocol;
     }
 
-    private static List<String> cves(String value) {
+    static List<String> cves(String value) {
         List<String> result = new ArrayList<>();
         if (value == null) return result;
         Matcher matcher = CVE.matcher(value);
@@ -209,7 +242,7 @@ public class NessusParserService {
         return result;
     }
 
-    private static List<String> urls(String value) {
+    static List<String> urls(String value) {
         List<String> result = new ArrayList<>();
         if (value == null) return result;
         Matcher matcher = URL.matcher(value);
@@ -217,16 +250,16 @@ public class NessusParserService {
         return result;
     }
 
-    private static String truncate(String value) {
+    static String truncate(String value) {
         if (value == null || value.length() <= MAX_PLUGIN_OUTPUT) return value;
         return value.substring(0, MAX_PLUGIN_OUTPUT) + "...[truncated]";
     }
 
-    private static String capitalize(String value) {
+    static String capitalize(String value) {
         return value.charAt(0) + value.substring(1).toLowerCase(Locale.ROOT);
     }
 
-    private static String firstNonBlank(String first, String fallback) {
+    static String firstNonBlank(String first, String fallback) {
         return first == null || first.isBlank() ? fallback : first;
     }
 

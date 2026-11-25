@@ -3,6 +3,8 @@ package org.acme.service;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.acme.domain.event.VulnerabilityIngestEvent;
+import org.acme.messaging.KafkaTopics;
+import org.acme.messaging.NessusKafkaProducer;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
@@ -33,7 +35,8 @@ public class NessusIngestionService {
     @Inject
     NessusKafkaProducer producer;
 
-    @ConfigProperty(name = "mp.messaging.outgoing.vulnerability-ingest.topic", defaultValue = "vulnerabilities-ingest")
+    @ConfigProperty(name = "mp.messaging.outgoing." + NessusKafkaProducer.CHANNEL + ".topic",
+            defaultValue = KafkaTopics.NESSUS_RAW_EVENTS)
     String topic;
 
     @ConfigProperty(name = "argus.ingest.resolve-assets", defaultValue = "true")

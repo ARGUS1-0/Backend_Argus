@@ -34,10 +34,10 @@ public class NessusIngestResource {
     @Blocking
     @Consumes(MediaType.MULTIPART_FORM_DATA)
     @Produces(MediaType.APPLICATION_JSON)
-    @Operation(summary = "Parse a Nessus CSV export and publish each Medium+ finding as a STIX 2.1 event to Kafka")
+    @Operation(summary = "Parse a Nessus export (CSV or .nessus XML) and publish each Medium+ finding as a STIX 2.1 event to Kafka")
     public Response ingestNessus(@RestForm("file") FileUpload file) {
         if (file == null || file.uploadedFile() == null) {
-            return error(Response.Status.BAD_REQUEST, "Multipart field 'file' with the Nessus CSV is required");
+            return error(Response.Status.BAD_REQUEST, "Multipart field 'file' with the Nessus export (CSV or .nessus XML) is required");
         }
         try (InputStream input = Files.newInputStream(file.uploadedFile())) {
             NessusIngestionService.IngestResult result = ingestionService.ingest(input, file.fileName())

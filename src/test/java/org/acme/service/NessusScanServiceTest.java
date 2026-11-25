@@ -1,0 +1,116 @@
+package org.acme.service;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.acme.client.NessusClient;
+import org.acme.domain.entity.ScanRun;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.io.InputStream;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+class NessusScanServiceTest {
+    private NessusScanService service;
+    private NessusClient nessus;
+    private NessusIngestionService ingestion;
+
+    @BeforeEach
+    void setUp() {
+        nessus = mock(NessusClient.class);
+        ingestion = mock(NessusIngestionService.class);
+        service = new NessusScanService();
+        service.nessus = nessus;
+        service.ingestion = ingestion;
+        service.maxDuration = Duration.ofHours(6);
+    }
+
+    @Test
+    void completedScanIsExportedThenIngested() throws Exception {
+        ScanRun run = running();
+        when(nessus.state(7L, "uuid-1")).thenReturn(new NessusClient.ScanState("completed", 42L));
+        when(nessus.requestCsvExport(7L, 42L)).thenReturn("file-9");
+
+        service.advance(run);
+        assertEquals(ScanRun.Status.EXPORTING, run.status);
+        assertEquals(42L, run.nessusHistoryId);
+
+        when(nessus.exportReady(7L, "file-9")).thenReturn(false);
+        service.advance(run);
+        assertEquals(ScanRun.Status.EXPORTING, run.status, "espera a que el CSV esté listo");
+
+        when(nessus.exportReady(7L, "file-9")).thenReturn(true);
+        when(nessus.download(7L, "file-9")).thenReturn("Plugin ID,Risk\n".getBytes());
+        when(ingestion.ingest(any(InputStream.class), anyString())).thenReturn(
+                CompletableFuture.completedFuture(new NessusIngestionService.IngestResult("scan-1", "nessus-raw-events", 4)));
+
+        service.advance(run);
+        assertEquals(ScanRun.Status.COMPLETED, run.status);
+        assertEquals(4, run.published);
+        assertEquals("scan-1", run.ingestScanId);
+        assertNotNull(run.finishedAt);
+    }
+
+    @Test
+    void runningScanStaysRunningAndCanceledFails() {
+        ScanRun run = running();
+        when(nessus.state(7L, "uuid-1")).thenReturn(new NessusClient.ScanState("running", null));
+        service.advance(run);
+        assertEquals(ScanRun.Status.RUNNING, run.status);
+
+        when(nessus.state(7L, "uuid-1")).thenReturn(new NessusClient.ScanState("canceled", 42L));
+        service.advance(run);
+        assertEquals(ScanRun.Status.FAILED, run.status);
+        assertTrue(run.message.contains("canceled"));
+    }
+
+    @Test
+    void exportBlockedByTheEditionFailsWithAClearMessage() {
+        ScanRun run = running();
+        when(nessus.state(7L, "uuid-1")).thenReturn(new NessusClient.ScanState("completed", 42L));
+        when(nessus.requestCsvExport(7L, 42L)).thenThrow(new NessusClient.NessusException(NessusClient.describe("export", 403)));
+
+        service.advance(run);
+
+        assertEquals(ScanRun.Status.FAILED, run.status);
+        assertTrue(run.message.contains("Essentials"));
+    }
+
+    @Test
+    void stuckScansTimeOut() {
+        ScanRun run = running();
+        run.createdAt = Instant.now().minus(Duration.ofHours(7));
+        service.advance(run);
+        assertEquals(ScanRun.Status.FAILED, run.status);
+        verifyNoInteractions(nessus);
+    }
+
+    @Test
+    void targetsComeFromTheItopFields() throws Exception {
+        var itop = new ObjectMapper().readTree("""
+                {"objects":[
+                  {"fields":{"name":"Redis Sesiones","description":"Servicio en 10.128.0.10:6379","managementip":""}},
+                  {"fields":{"name":"MySQL ERP","description":"10.128.0.10:3306","managementip":"10.128.0.11"}},
+                  {"fields":{"name":"Sin IP","description":"pendiente"}}]}""");
+
+        assertEquals(List.of("10.128.0.10", "10.128.0.11"), ScanTargetResolver.extractIps(itop, ""));
+        assertEquals(List.of("10.128.0.11"), ScanTargetResolver.extractIps(itop, "managementip"));
+    }
+
+    private static ScanRun running() {
+        ScanRun run = new ScanRun();
+        run.id = "run-1";
+        run.trigger = ScanRun.Trigger.MANUAL;
+        run.status = ScanRun.Status.RUNNING;
+        run.nessusScanId = 7L;
+        run.nessusScanUuid = "uuid-1";
+        run.createdAt = Instant.now();
+        return run;
+    }
+}

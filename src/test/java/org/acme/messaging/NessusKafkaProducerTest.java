@@ -1,9 +1,14 @@
-package org.acme.service;
+package org.acme.messaging;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.smallrye.mutiny.Uni;
 import io.smallrye.reactive.messaging.MutinyEmitter;
 import io.smallrye.reactive.messaging.kafka.api.OutgoingKafkaRecordMetadata;
 import org.acme.domain.event.VulnerabilityIngestEvent;
+import org.acme.service.NessusFinding;
+import org.acme.service.NessusParserService;
+import org.acme.service.VulnerabilityEventFactory;
 import org.apache.kafka.common.header.Headers;
 import org.eclipse.microprofile.reactive.messaging.Message;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,9 +24,12 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 class NessusKafkaProducerTest {
+    static final String KEY = "argus-test-only-hmac-key-not-for-production";
+
     private NessusKafkaProducer producer;
-    private MutinyEmitter<VulnerabilityIngestEvent> emitter;
+    private MutinyEmitter<byte[]> emitter;
     private VulnerabilityIngestEvent event;
+    private final ObjectMapper mapper = new ObjectMapper();
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -30,6 +38,8 @@ class NessusKafkaProducerTest {
         when(emitter.sendMessage(any())).thenReturn(Uni.createFrom().voidItem());
         producer = new NessusKafkaProducer();
         producer.emitter = emitter;
+        producer.objectMapper = mapper;
+        producer.signer = new EventSigner(KEY);
 
         NessusFinding finding = new NessusParserService()
                 .parse(Path.of("src/test/java/org/acme/resources/nessus_sample.csv")).get(0);
@@ -38,13 +48,15 @@ class NessusKafkaProducerTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void publishesWithKeyAndRoutingHeaders() throws Exception {
+    void publishesSignedJsonWithKeyAndRoutingHeaders() throws Exception {
         producer.publish("nessus:112134:10.128.0.5:8080", event).toCompletableFuture().get(1, TimeUnit.SECONDS);
 
-        ArgumentCaptor<Message<VulnerabilityIngestEvent>> captor = ArgumentCaptor.forClass(Message.class);
+        ArgumentCaptor<Message<byte[]>> captor = ArgumentCaptor.forClass(Message.class);
         verify(emitter).sendMessage(captor.capture());
-        Message<VulnerabilityIngestEvent> message = captor.getValue();
-        assertSame(event, message.getPayload());
+        Message<byte[]> message = captor.getValue();
+        JsonNode json = mapper.readTree(message.getPayload());
+        assertEquals(event.event_id, json.get("event_id").asText());
+        assertEquals("bundle", json.at("/stix/type").asText());
 
         OutgoingKafkaRecordMetadata<String> metadata =
                 message.getMetadata(OutgoingKafkaRecordMetadata.class).orElseThrow();
@@ -56,6 +68,9 @@ class NessusKafkaProducerTest {
         assertEquals("2.1", header(headers, "stix-spec-version"));
         assertEquals("nessus", header(headers, "argus-source"));
         assertEquals("scan-42", header(headers, "argus-scan-id"));
+        assertEquals("hmac-sha3-256", header(headers, "argus-signature-alg"));
+        assertTrue(new EventSigner(KEY).verify(message.getPayload(), header(headers, "argus-signature")),
+                "la firma debe cubrir exactamente los bytes publicados");
     }
 
     @Test
@@ -63,7 +78,7 @@ class NessusKafkaProducerTest {
     void fallsBackToEventIdWhenKeyMissing() {
         producer.publish(" ", event);
 
-        ArgumentCaptor<Message<VulnerabilityIngestEvent>> captor = ArgumentCaptor.forClass(Message.class);
+        ArgumentCaptor<Message<byte[]>> captor = ArgumentCaptor.forClass(Message.class);
         verify(emitter).sendMessage(captor.capture());
         assertEquals(event.event_id,
                 captor.getValue().getMetadata(OutgoingKafkaRecordMetadata.class).orElseThrow().getKey());

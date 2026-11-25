@@ -53,7 +53,9 @@ services:
       retries: 12
       start_period: 15s
 
-  # Job de una sola ejecución: crea los tópicos del pipeline de vulnerabilidades.
+  # Job de una sola ejecución: crea los tópicos del pipeline de vulnerabilidades (ver contexto.md):
+  #   nessus-raw-events -> enriched-vulns -> analyzed-risks -> notifications
+  # Los nombres coinciden con org.acme.messaging.KafkaTopics.
   kafka-init:
     image: apache/kafka:3.9.0
     container_name: argus-kafka-init
@@ -67,14 +69,24 @@ services:
         set -e
         T=/opt/kafka/bin/kafka-topics.sh
         B=kafka:29092
-        # Eventos STIX 2.1 producidos por el parser Nessus (retención 7 días).
-        $$T --bootstrap-server $$B --create --if-not-exists --topic vulnerabilities-ingest \
-          --partitions 3 --replication-factor 1 \
-          --config retention.ms=604800000 --config max.message.bytes=5242880
-        # Dead-letter queue para mensajes que el Agente de IA no pueda procesar (retención 30 días).
-        $$T --bootstrap-server $$B --create --if-not-exists --topic vulnerabilities-ingest-dlq \
-          --partitions 1 --replication-factor 1 \
-          --config retention.ms=2592000000
+        WEEK=604800000
+        MONTH=2592000000
+        MAX=5242880
+        create() {
+          $$T --bootstrap-server $$B --create --if-not-exists --topic "$$1" \
+            --partitions "$$2" --replication-factor 1 \
+            --config retention.ms="$$3" --config max.message.bytes=$$MAX
+        }
+        # 1. Eventos STIX 2.1 del parser Nessus, firmados con HMAC-SHA3-256.
+        create nessus-raw-events     3 $$WEEK
+        #    Mensajes que no se pudieron procesar (firma inválida, JSON corrupto, BD caída tras reintentos).
+        create nessus-raw-events-dlq 1 $$MONTH
+        # 2. Hallazgos enriquecidos con CMDB iTop (criticidad, datos, custodio) y EPSS.
+        create enriched-vulns        3 $$WEEK
+        # 3. Resultado del RiskEvaluator + agente Claude (prioridad, acción, justificación).
+        create analyzed-risks        3 $$WEEK
+        # 4. Avisos al custodio por Slack (reemplaza a RabbitMQ).
+        create notifications         3 $$WEEK
         $$T --bootstrap-server $$B --list
 
   kafka-ui:
@@ -90,19 +102,5 @@ services:
       KAFKA_CLUSTERS_0_NAME: argus-local
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
 
-  rabbitmq:
-    image: rabbitmq:3.13-management
-    container_name: argus-rabbitmq
-    restart: unless-stopped
-    ports:
-      - "5672:5672"
-      - "15672:15672"
-    environment:
-      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USERNAME:-guest}
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-guest}
-    volumes:
-      - rabbitmq_data:/var/lib/rabbitmq
-
 volumes:
   mysql_data:
-  rabbitmq_data:
