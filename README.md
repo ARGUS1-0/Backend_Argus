@@ -9,7 +9,7 @@ Esqueleto de backend basado en Quarkus. Maven conserva las dependencias del stac
 
 ## Desarrollo local
 
-1. Copia `.env.example` a `.env` y ajusta credenciales si hace falta. Quarkus Dev Mode no carga automáticamente `.env`; exporta esas variables en tu terminal o usa los valores locales por defecto de `application.properties`.
+1. Si aún no existe `.env`, copia `.env.example` a `.env` y completa las credenciales. Quarkus carga `.env` del directorio de trabajo mediante su configuración; inicia los comandos desde `Backend_Argus` y conserva tu archivo existente.
 2. Inicia los servicios: `docker compose -f docker-compose.messaging.yml up -d`.
 3. Ejecuta la aplicación: `./mvnw quarkus:dev` (Windows: `mvnw.cmd quarkus:dev`).
 
@@ -38,3 +38,20 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\send-slack-ale
 ```
 
 Añade `-DryRun` al comando si solo quieres ver el mensaje sin enviarlo.
+
+### Módulo Quarkus: Agente de IA → Slack
+
+`POST /api/v1/notifications/slack` recibe el destinatario y los datos del riesgo
+en JSON, valida la instrucción y envía la alerta con los cinco campos definidos.
+La solicitud lleva `X-Argus-Agent-Key`, una clave del agente independiente del
+token de Slack, configurada como `ARGUS_AGENT_API_KEY` en `.env`.
+
+Con Quarkus iniciado, abre otra terminal en el backend y ejecuta:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-slack-module.ps1
+```
+
+Este comando envía una instrucción ficticia al backend, que realiza la llamada
+a Slack. Usa `-DryRun` para ver el JSON sin enviarlo. El contrato del agente,
+la configuración y las respuestas están en [docs/slack-module.md](docs/slack-module.md).
