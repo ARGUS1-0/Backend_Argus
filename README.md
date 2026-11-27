@@ -91,8 +91,12 @@ sigue este flujo:
    `itop_query` ejecuta OQL de solo lectura, limitado a las clases de `ITOP_ALLOWED_CLASSES`. Si iTop no responde,
    se usa la tabla `lyft_assets`.
 3. Claude guarda su decisión con `submit_analysis`. El dashboard muestra esa severidad y esa recomendación.
-4. Si la prioridad es `SLACK_MIN_PRIORITY` o más alta, `SlackNotifierService` manda un mensaje Block Kit al custodio
-   (DM si el agente encontró su Slack ID; si no, a `SLACK_DEFAULT_CHANNEL`). Cada intento queda en `notification_logs`.
+4. `SlackNotifierService` avisa por Slack y deja cada intento en `notification_logs`:
+   - **CRÍTICA:** un mensaje con nombre de la vulnerabilidad, CVSS, recomendación de mitigación y rol que debe
+     mitigarla (`rol_responsable` del agente). Va a `SLACK_CRITICAL_USER` y al custodio que encontró el agente; si no
+     hay ninguno de los dos, a `SLACK_DEFAULT_CHANNEL`.
+   - **ALTA** (o desde `SLACK_MIN_PRIORITY`): el aviso al custodio (DM si el agente encontró su Slack ID; si no, a
+     `SLACK_DEFAULT_CHANNEL`).
 
 El análisis se dispara de dos formas:
 
@@ -110,6 +114,23 @@ El análisis se dispara de dos formas:
 | `ITOP_URL`, `ITOP_USER`, `ITOP_PASSWORD` | API REST de iTop (`/webservices/rest.php`) |
 | `ITOP_ASSET_OQL` | OQL para encontrar el activo. `__IP__` y `__PORT__` se reemplazan |
 | `SLACK_BOT_TOKEN`, `SLACK_DEFAULT_CHANNEL` | Bot de Slack con scope `chat:write`. Si están vacías, solo se registra el aviso |
+| `SLACK_CRITICAL_USER` | Slack ID (`U…`) de quien recibe todas las CRÍTICAS, además del custodio |
+
+`SLACK_CHANNEL_ID` y `SLACK_CUSTODIAN_USER_ID` (los de la prueba de abajo) también sirven en lugar de
+`SLACK_DEFAULT_CHANNEL` y `SLACK_CRITICAL_USER`.
+
+#### Prueba de concepto: alertas por Slack sin el backend
+
+La [guía de Slack](docs/slack-poc.md) explica cómo crear la app, obtener el bot token, configurar un canal de pruebas
+y enviar una alerta ficticia mencionando al custodio. El script funciona con PowerShell 5.1 o superior sin iniciar el
+backend. Guarda `SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID` y `SLACK_CUSTODIAN_USER_ID` en `.env` (ignorado por Git); el
+script los carga solo. Las variables de entorno no vacías tienen prioridad sobre el archivo.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\send-slack-alert.ps1
+```
+
+Añade `-DryRun` para ver el mensaje sin enviarlo.
 
 El modelo por defecto es `claude-opus-5-5` con esfuerzo `medium`. Ya no se usa temperatura: la API rechaza
 `temperature` en los modelos actuales. Las respuestas se controlan con herramientas `strict`. Si el modelo declina
@@ -122,7 +143,9 @@ usa `ARGUS_CLAUDE_FALLBACKS=off`.
 
 1. Lee de iTop las IPs de los activos (`ITOP_SCAN_TARGETS_OQL`). Si iTop no está configurado, usa `asset_ips`.
 2. Lanza en Nessus el escaneo base `NESSUS_SCAN_ID` y le pasa esas IPs como `alt_targets`.
-3. Espera a que termine y exporta el CSV con la API de Nessus.
+3. Espera a que termine y exporta el CSV con la API de Nessus. Si la edición no permite exportar (Nessus Essentials
+   responde `csv reports are not available`), `NessusApiReportBuilder` arma el mismo CSV con los endpoints de
+   resultados (`/scans/{id}/hosts/{host}/plugins/{plugin}`).
 4. El CSV entra al pipeline de siempre (Kafka, MySQL y agente Claude). Las alertas a Slack y el dashboard se
    actualizan solos.
 
@@ -138,9 +161,9 @@ las 02:00 en `NESSUS_SCAN_TIMEZONE`. El valor `off` lo desactiva.
 El estado de cada escaneo vive en la tabla `scan_runs` y un job lo avanza cada 20 s, así que un escaneo en curso no
 se pierde si el backend se reinicia.
 
-> **Limitación de Nessus Essentials.** Según la documentación de Nessus 10.x, Essentials *no permite crear
-> exportaciones*. Si su edición lo bloquea, el escaneo termina en `failed` con ese motivo y el CSV se puede seguir
-> subiendo a mano. El escaneo base (política, credenciales) se crea una vez en la interfaz de Nessus, porque la API de
+> **Nessus Essentials.** No permite exportar por API (ni CSV ni `.nessus`), pero sí leer los resultados. Con
+> `NESSUS_EXPORT_MODE=auto` (por defecto) Argus intenta exportar y, si Nessus lo bloquea, lee los hallazgos Medium+ por
+> la API. `api` se salta el intento de exportar y `export` solo exporta (falla en Essentials). El escaneo base (política, credenciales) se crea una vez en la interfaz de Nessus, porque la API de
 > las ediciones locales no permite crear escaneos.
 
 ### API del agente de IA
@@ -161,7 +184,7 @@ Firebase, para probar desde Swagger.
 ```bash
 curl -X POST http://localhost:8081/api/v1/agent/findings/$ID/analysis \
   -H "X-Argus-Agent-Key: $ARGUS_AGENT_API_KEY" -H "Content-Type: application/json" \
-  -d '{"prioridad":"CRITICA","accion":"Parchear","justificacion_tecnica":"...","recomendacion_mitigacion":"...","slack_target_user":"@custodio"}'
+  -d '{"prioridad":"CRITICA","accion":"Parchear","justificacion_tecnica":"...","recomendacion_mitigacion":"...","slack_target_user":"@custodio","rol_responsable":"Administrador de bases de datos"}'
 ```
 
 `prioridad` y `accion` aceptan valores con o sin acentos, en cualquier capitalización y también en inglés. Guardar el

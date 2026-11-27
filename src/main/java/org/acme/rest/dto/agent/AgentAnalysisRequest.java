@@ -14,7 +14,8 @@ import jakarta.validation.constraints.Size;
  *   "accion": "Parchear | Monitorear | Ignorar",
  *   "justificacion_tecnica": "string",
  *   "recomendacion_mitigacion": "string",
- *   "slack_target_user": "@custodio_id"
+ *   "slack_target_user": "@custodio_id",
+ *   "rol_responsable": "Administrador de bases de datos"
  * }
  * </pre>
  *
@@ -26,5 +27,7 @@ public record AgentAnalysisRequest(
         @NotBlank String accion,
         @NotBlank @Size(max = 8000) String justificacionTecnica,
         @NotBlank @Size(max = 8000) String recomendacionMitigacion,
-        @Size(max = 100) String slackTargetUser) {
+        @Size(max = 100) String slackTargetUser,
+        /** Rol o equipo que debe aplicar la mitigación. Opcional; va en el aviso de Slack de las críticas. */
+        @Size(max = 150) String rolResponsable) {
 }

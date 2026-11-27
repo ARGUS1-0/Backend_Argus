@@ -4,6 +4,7 @@ import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.acme.agent.AgentException;
+import org.acme.client.LyftTiException;
 import org.acme.service.FeedException;
 import org.acme.service.InvalidRequestException;
 import org.acme.service.ScanException;
@@ -32,6 +33,15 @@ public class ApiExceptionMappers {
     @ServerExceptionMapper
     public Response feed(FeedException ex) {
         return error(Response.Status.fromStatusCode(ex.status()), ex.getMessage());
+    }
+
+    @ServerExceptionMapper
+    public Response lyftTi(LyftTiException ex) {
+        Response response = error(Response.Status.fromStatusCode(ex.kind().status), ex.getMessage());
+        if (ex.kind() == LyftTiException.Kind.RATE_LIMITED) {
+            return Response.fromResponse(response).header("Retry-After", "60").build();
+        }
+        return response;
     }
 
     @ServerExceptionMapper

@@ -36,6 +36,7 @@ class SlackNotifierServiceTest {
         service.defaultChannel = Optional.of("#argus-alertas");
         service.minPriority = "HIGH";
         service.dashboardUrl = "http://localhost:3000/dashboard";
+        service.criticalUser = Optional.empty();
     }
 
     @Test
@@ -81,6 +82,78 @@ class SlackNotifierServiceTest {
         verify(entityManager, never()).persist(any());
     }
 
+    @Test
+    void criticalGoesToTheFixedPersonAndTheCustodianWithTheSkeleton() {
+        service.criticalUser = Optional.of("U0SOCLEAD1");
+        when(slack.configured()).thenReturn(true);
+        when(slack.postMessage(any())).thenReturn(new SlackClient.Result(true, "ts=1"));
+
+        assertEquals(SlackNotifierService.Outcome.SENT,
+                service.notifyIfNeeded(finding("CRITICA", "U0123ABCD", "Administrador de bases de datos")));
+
+        ArgumentCaptor<JsonNode> messages = ArgumentCaptor.forClass(JsonNode.class);
+        verify(slack, times(2)).postMessage(messages.capture());
+        assertEquals(List.of("U0SOCLEAD1", "U0123ABCD"),
+                messages.getAllValues().stream().map(m -> m.get("channel").asText()).toList());
+
+        String body = messages.getValue().toString();
+        assertTrue(body.contains("Nombre de la vulnerabilidad"));
+        assertTrue(body.contains("Redis Server Unprotected by Password Authentication"));
+        assertTrue(body.contains("*CVSS*\\n9.8"));
+        assertTrue(body.contains("Recomendación de mitigación"));
+        assertTrue(body.contains("Habilitar requirepass."));
+        assertTrue(body.contains("Rol que debe mitigarla"));
+        assertTrue(body.contains("Administrador de bases de datos"));
+        verify(entityManager, times(2)).persist(any(NotificationLog.class));
+    }
+
+    @Test
+    void criticalDestinationsRules() {
+        // Persona fija y custodio, sin repetir.
+        assertEquals(List.of("U0SOCLEAD1", "U0123ABCD"),
+                SlackNotifierService.criticalDestinations("U0SOCLEAD1", "@U0123ABCD", "#argus-alertas"));
+        assertEquals(List.of("U0123ABCD"),
+                SlackNotifierService.criticalDestinations("<@U0123ABCD>", "U0123ABCD", "#argus-alertas"));
+        // Sin custodio: solo la persona fija (no el canal por defecto).
+        assertEquals(List.of("U0SOCLEAD1"),
+                SlackNotifierService.criticalDestinations("U0SOCLEAD1", null, "#argus-alertas"));
+        // Sin persona fija ni custodio: el canal por defecto.
+        assertEquals(List.of("#argus-alertas"), SlackNotifierService.criticalDestinations("", "@nombre", "#argus-alertas"));
+        assertEquals(List.of(), SlackNotifierService.criticalDestinations("", null, ""));
+    }
+
+    @Test
+    void criticalMessageEscapesTextAndExplainsAMissingRole() {
+        AgentFindingContext finding = finding("CRITICA", null, null);
+        AgentFindingContext risky = new AgentFindingContext(finding.id(), finding.findingKey(), "<!channel> Redis",
+                finding.technology(), finding.status(), finding.scannerRisk(), finding.iaSeverity(), finding.cveId(),
+                finding.cvssScore(), finding.epssScore(), finding.nessusSolution(), finding.firstSeenAt(),
+                finding.lastSeenAt(), finding.lastScanId(), finding.assets(),
+                new AgentFindingContext.Analysis("CRITICA", "Parchear", "x", "Paso 1 <@U999> & listo", null, null,
+                        Instant.now()), null);
+
+        String body = service.criticalMessage(risky, "U0SOCLEAD1").get("blocks").toString();
+
+        assertFalse(body.contains("<!channel>"));
+        assertTrue(body.contains("&lt;!channel&gt; Redis"));
+        assertTrue(body.contains("Paso 1 &lt;@U999&gt; &amp; listo"));
+        assertTrue(body.contains("Sin rol asignado por el agente"));
+    }
+
+    @Test
+    void highKeepsTheUsualCustodianMessage() {
+        service.criticalUser = Optional.of("U0SOCLEAD1");
+        when(slack.configured()).thenReturn(true);
+        when(slack.postMessage(any())).thenReturn(new SlackClient.Result(true, "ts=1"));
+
+        service.notifyIfNeeded(finding("ALTA", "U0123ABCD"));
+
+        ArgumentCaptor<JsonNode> message = ArgumentCaptor.forClass(JsonNode.class);
+        verify(slack).postMessage(message.capture());
+        assertEquals("U0123ABCD", message.getValue().get("channel").asText());
+        assertTrue(message.getValue().toString().contains("Prioridad ALTA"));
+    }
+
     private NotificationLog persistedLog() {
         ArgumentCaptor<NotificationLog> captor = ArgumentCaptor.forClass(NotificationLog.class);
         verify(entityManager).persist(captor.capture());
@@ -88,13 +161,17 @@ class SlackNotifierServiceTest {
     }
 
     private static AgentFindingContext finding(String priority, String slackTarget) {
+        return finding(priority, slackTarget, null);
+    }
+
+    private static AgentFindingContext finding(String priority, String slackTarget, String role) {
         return new AgentFindingContext("v-1", "nessus:100634:10.128.0.10:6379",
                 "Redis Server Unprotected by Password Authentication", "Redis", "open", "critical", "critical",
                 null, new BigDecimal("9.8"), null, null, null, null, null,
                 List.of(new AgentFindingContext.Asset(3, "Redis Sesiones – Transporte", "CRITICAL", "Transporte",
                         List.of("10.128.0.10:6379"))),
                 new AgentFindingContext.Analysis(priority, "Parchear", "Sin autenticación.", "Habilitar requirepass.",
-                        slackTarget, Instant.now()),
+                        slackTarget, role, Instant.now()),
                 null);
     }
 }

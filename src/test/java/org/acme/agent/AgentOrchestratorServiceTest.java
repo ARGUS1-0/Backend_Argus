@@ -69,7 +69,7 @@ class AgentOrchestratorServiceTest {
         when(tools.execute(eq("v-1"), eq("itop_find_asset"), any()))
                 .thenReturn(new AgentTools.Outcome("{\"itop\":{\"count\":1}}", false, null));
         AgentFindingContext saved = context(new AgentFindingContext.Analysis(
-                "CRITICA", "Parchear", "x", "y", null, Instant.now()));
+                "CRITICA", "Parchear", "x", "y", null, null, Instant.now()));
         when(tools.execute(eq("v-1"), eq("submit_analysis"), any()))
                 .thenReturn(new AgentTools.Outcome("{\"saved\":true}", false, saved));
 

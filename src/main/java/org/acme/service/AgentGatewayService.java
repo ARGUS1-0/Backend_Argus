@@ -74,6 +74,8 @@ public class AgentGatewayService {
         vulnerability.iaRecommendation = analysis.recomendacionMitigacion().trim();
         String target = analysis.slackTargetUser();
         vulnerability.iaSlackTarget = target == null || target.isBlank() ? null : target.trim();
+        String role = analysis.rolResponsable();
+        vulnerability.iaResponsibleRole = role == null || role.isBlank() ? null : role.trim();
         vulnerability.iaAnalyzedAt = Instant.now();
         // TODO: publicar en analyzed-risks para que SlackNotifierClient avise al custodio si supera el umbral.
         return Optional.of(toContext(vulnerability));
@@ -134,6 +136,7 @@ public class AgentGatewayService {
                 v.iaJustification,
                 v.iaRecommendation,
                 v.iaSlackTarget,
+                v.iaResponsibleRole,
                 v.iaAnalyzedAt);
     }
 

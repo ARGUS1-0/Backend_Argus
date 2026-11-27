@@ -29,3 +29,4 @@ Acción: `Parchear` cuando hay que cambiar algo (versión, configuración, expos
 - `justificacion_tecnica`: 3 a 6 frases en español. Menciona el dato del escaneo y el dato de negocio que más pesaron. Si iTop no respondió o el activo no está inventariado, dilo.
 - `recomendacion_mitigacion`: pasos concretos para el custodio, uno por línea, empezando por el más urgente. Sin relleno.
 - `slack_target_user`: el Slack ID del custodio (formato `U0123ABCD`) si aparece en iTop. Si no lo encuentras, `null`. No inventes IDs.
+- `rol_responsable`: el rol o equipo que debe aplicar la mitigación, en pocas palabras (p. ej. "Administrador de bases de datos", "Equipo de infraestructura de red", "Desarrollador del servicio"). Si iTop trae el equipo responsable del activo, úsalo. Elige según lo que hay que cambiar (configuración del servicio, red, código, sistema operativo). Si no se puede saber, `null`.

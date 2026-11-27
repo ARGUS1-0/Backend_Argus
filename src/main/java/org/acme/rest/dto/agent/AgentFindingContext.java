@@ -56,6 +56,7 @@ public record AgentFindingContext(
     @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Analysis(String prioridad, String accion, String justificacionTecnica,
-                           String recomendacionMitigacion, String slackTargetUser, Instant analyzedAt) {
+                           String recomendacionMitigacion, String slackTargetUser, String rolResponsable,
+                           Instant analyzedAt) {
     }
 }

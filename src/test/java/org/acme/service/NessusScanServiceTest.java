@@ -20,6 +20,7 @@ class NessusScanServiceTest {
     private NessusScanService service;
     private NessusClient nessus;
     private NessusIngestionService ingestion;
+    private NessusApiReportBuilder apiReport;
 
     @BeforeEach
     void setUp() {
@@ -28,6 +29,8 @@ class NessusScanServiceTest {
         service = new NessusScanService();
         service.nessus = nessus;
         service.ingestion = ingestion;
+        apiReport = mock(NessusApiReportBuilder.class);
+        service.apiReport = apiReport;
         service.maxDuration = Duration.ofHours(6);
     }
 
@@ -71,15 +74,35 @@ class NessusScanServiceTest {
     }
 
     @Test
-    void exportBlockedByTheEditionFailsWithAClearMessage() {
+    void exportBlockedByTheEditionIsReadThroughTheApi() throws Exception {
         ScanRun run = running();
         when(nessus.state(7L, "uuid-1")).thenReturn(new NessusClient.ScanState("completed", 42L));
-        when(nessus.requestCsvExport(7L, 42L)).thenThrow(new NessusClient.NessusException(NessusClient.describe("export", 403)));
+        when(nessus.requestCsvExport(7L, 42L)).thenThrow(new NessusClient.NessusException(
+                "csv reports are not available for Essentials Plus", 400));
+        when(apiReport.buildCsv(7L, 42L)).thenReturn("Plugin ID,Risk\n".getBytes());
+        when(ingestion.ingest(any(InputStream.class), anyString())).thenReturn(
+                CompletableFuture.completedFuture(new NessusIngestionService.IngestResult("scan-2", "nessus-raw-events", 3)));
+
+        service.advance(run);
+
+        assertEquals(ScanRun.Status.COMPLETED, run.status);
+        assertEquals(3, run.published);
+        assertTrue(run.message.contains("Nessus API"));
+    }
+
+    @Test
+    void exportOnlyModeStillFailsWithAClearMessage() {
+        service.exportMode = "export";
+        ScanRun run = running();
+        when(nessus.state(7L, "uuid-1")).thenReturn(new NessusClient.ScanState("completed", 42L));
+        when(nessus.requestCsvExport(7L, 42L)).thenThrow(
+                new NessusClient.NessusException(NessusClient.describe("export", 403), 403));
 
         service.advance(run);
 
         assertEquals(ScanRun.Status.FAILED, run.status);
         assertTrue(run.message.contains("Essentials"));
+        verifyNoInteractions(apiReport);
     }
 
     @Test

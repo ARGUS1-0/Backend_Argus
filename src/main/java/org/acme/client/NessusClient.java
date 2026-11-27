@@ -44,6 +44,22 @@ public class NessusClient {
         @Path("/{id}")
         String details(@HeaderParam("X-ApiKeys") String keys, @PathParam("id") long id);
 
+        @GET
+        @Path("/{id}")
+        String detailsAt(@HeaderParam("X-ApiKeys") String keys, @PathParam("id") long id,
+                         @QueryParam("history_id") Long historyId);
+
+        @GET
+        @Path("/{id}/hosts/{host}")
+        String host(@HeaderParam("X-ApiKeys") String keys, @PathParam("id") long id,
+                    @PathParam("host") long hostId, @QueryParam("history_id") Long historyId);
+
+        @GET
+        @Path("/{id}/hosts/{host}/plugins/{plugin}")
+        String plugin(@HeaderParam("X-ApiKeys") String keys, @PathParam("id") long id,
+                      @PathParam("host") long hostId, @PathParam("plugin") long pluginId,
+                      @QueryParam("history_id") Long historyId);
+
         @POST
         @Path("/{id}/export")
         @Consumes(MediaType.APPLICATION_JSON)
@@ -62,8 +78,21 @@ public class NessusClient {
     }
 
     public static class NessusException extends RuntimeException {
+        /** Código HTTP de Nessus, o 0 si el error no vino de una respuesta HTTP. */
+        public final int status;
+
         public NessusException(String message) {
+            this(message, 0);
+        }
+
+        public NessusException(String message, int status) {
             super(message);
+            this.status = status;
+        }
+
+        /** Nessus rechazó la operación por la edición (Essentials no exporta por API: responde 400/403/412). */
+        public boolean blockedByEdition() {
+            return status == 400 || status == 403 || status == 412;
         }
     }
 
@@ -140,6 +169,21 @@ public class NessusClient {
         return file;
     }
 
+    /** Detalle de una ejecución concreta: hosts y resumen de vulnerabilidades. */
+    public JsonNode scanDetails(long scanId, Long historyId) {
+        return call("scan details", () -> api.detailsAt(keys(), scanId, historyId));
+    }
+
+    /** Vulnerabilidades de un host (plugin_id y severidad 0-4) en esa ejecución. */
+    public JsonNode hostDetails(long scanId, long hostId, Long historyId) {
+        return call("host details", () -> api.host(keys(), scanId, hostId, historyId));
+    }
+
+    /** Salida del plugin por puerto y sus atributos (CVSS, CVE, descripción, solución). */
+    public JsonNode pluginDetails(long scanId, long hostId, long pluginId, Long historyId) {
+        return call("plugin details", () -> api.plugin(keys(), scanId, hostId, pluginId, historyId));
+    }
+
     public boolean exportReady(long scanId, String fileId) {
         JsonNode response = call("export status", () -> api.exportStatus(keys(), scanId, fileId));
         return "ready".equalsIgnoreCase(response.path("status").asText());
@@ -160,11 +204,23 @@ public class NessusClient {
         try {
             return objectMapper.readTree(request.get());
         } catch (WebApplicationException ex) {
-            throw new NessusException(describe(operation, ex.getResponse().getStatus()));
+            int status = ex.getResponse().getStatus();
+            throw new NessusException(describe(operation, status) + nessusError(ex), status);
         } catch (NessusException ex) {
             throw ex;
         } catch (Exception ex) {
             throw new NessusException("Nessus " + operation + " failed: " + ex.getMessage());
+        }
+    }
+
+    /** El cuerpo de error de Nessus ({"error":"..."}), si se puede leer. */
+    private String nessusError(WebApplicationException ex) {
+        try {
+            String body = ex.getResponse().readEntity(String.class);
+            String error = body == null ? null : objectMapper.readTree(body).path("error").asText(null);
+            return error == null || error.isBlank() ? "" : ": " + error;
+        } catch (RuntimeException | java.io.IOException ignored) {
+            return "";
         }
     }
 

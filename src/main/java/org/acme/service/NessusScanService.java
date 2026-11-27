@@ -43,6 +43,9 @@ public class NessusScanService {
     NessusIngestionService ingestion;
 
     @Inject
+    NessusApiReportBuilder apiReport;
+
+    @Inject
     EntityManager entityManager;
 
     @ConfigProperty(name = "argus.nessus.scan-id")
@@ -50,6 +53,10 @@ public class NessusScanService {
 
     @ConfigProperty(name = "argus.nessus.max-duration", defaultValue = "PT6H")
     Duration maxDuration;
+
+    /** auto: exporta el CSV y, si la edición lo bloquea (Essentials), lo arma con la API de resultados | export | api */
+    @ConfigProperty(name = "argus.nessus.export-mode", defaultValue = "auto")
+    String exportMode = "auto";
 
     public boolean configured() {
         return nessus.configured() && scanId.isPresent();
@@ -152,7 +159,19 @@ public class NessusScanService {
         if (FAILED_STATES.contains(status)) {
             fail(run, "Nessus finished the scan as '" + status + "'");
         } else if (status.equals("completed")) {
-            run.exportFileId = nessus.requestCsvExport(run.nessusScanId, run.nessusHistoryId);
+            String mode = exportMode == null ? "auto" : exportMode.trim().toLowerCase(Locale.ROOT);
+            if (mode.equals("api")) {
+                ingestFromApi(run);
+                return;
+            }
+            try {
+                run.exportFileId = nessus.requestCsvExport(run.nessusScanId, run.nessusHistoryId);
+            } catch (NessusClient.NessusException ex) {
+                if (!mode.equals("auto") || !ex.blockedByEdition()) throw ex;
+                LOG.infof("Nessus blocked the CSV export (%s); reading the results through the API", ex.getMessage());
+                ingestFromApi(run);
+                return;
+            }
             run.status = ScanRun.Status.EXPORTING;
             run.message = "Scan completed, exporting CSV";
         } else {
@@ -162,7 +181,15 @@ public class NessusScanService {
 
     private void checkExport(ScanRun run) throws ScanException {
         if (!nessus.exportReady(run.nessusScanId, run.exportFileId)) return;
-        byte[] csv = nessus.download(run.nessusScanId, run.exportFileId);
+        ingestCsv(run, nessus.download(run.nessusScanId, run.exportFileId), "");
+    }
+
+    /** Ediciones sin exportación por API (Essentials): el CSV se arma con los endpoints de resultados. */
+    private void ingestFromApi(ScanRun run) {
+        ingestCsv(run, apiReport.buildCsv(run.nessusScanId, run.nessusHistoryId), " (read through the Nessus API)");
+    }
+
+    private void ingestCsv(ScanRun run, byte[] csv, String note) {
         try {
             NessusIngestionService.IngestResult result = ingestion
                     .ingest(new ByteArrayInputStream(csv), "nessus-scan-" + run.nessusScanId + "-" + run.id + ".csv")
@@ -172,7 +199,7 @@ public class NessusScanService {
             run.published = result.published();
             run.ingestScanId = result.scanId();
             run.finishedAt = Instant.now();
-            run.message = result.published() + " Medium+ findings sent for analysis";
+            run.message = result.published() + " Medium+ findings sent for analysis" + note;
             LOG.infof("Nessus scan run %s ingested: %d findings", run.id, result.published());
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();

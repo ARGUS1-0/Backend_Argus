@@ -76,8 +76,11 @@ public class AgentTools {
                                 "recomendacion_mitigacion", Map.of("type", "string",
                                         "description", "Pasos concretos para el custodio, uno por línea"),
                                 "slack_target_user", Map.of("type", List.of("string", "null"),
-                                        "description", "Slack ID del custodio (U0123ABCD) si aparece en iTop; si no, null")),
-                        List.of("prioridad", "accion", "justificacion_tecnica", "recomendacion_mitigacion", "slack_target_user")));
+                                        "description", "Slack ID del custodio (U0123ABCD) si aparece en iTop; si no, null"),
+                                "rol_responsable", Map.of("type", List.of("string", "null"),
+                                        "description", "Rol o equipo que debe aplicar la mitigación (p. ej. Administrador de bases de datos); null si no se puede saber")),
+                        List.of("prioridad", "accion", "justificacion_tecnica", "recomendacion_mitigacion", "slack_target_user",
+                                "rol_responsable")));
     }
 
     private static Tool tool(String name, String description, Map<String, Object> properties, List<String> required) {
@@ -137,7 +140,8 @@ public class AgentTools {
                 text(input, "accion"),
                 text(input, "justificacion_tecnica"),
                 text(input, "recomendacion_mitigacion"),
-                input.path("slack_target_user").isTextual() ? input.path("slack_target_user").asText() : null);
+                input.path("slack_target_user").isTextual() ? input.path("slack_target_user").asText() : null,
+                input.path("rol_responsable").isTextual() ? input.path("rol_responsable").asText() : null);
         for (String field : new String[]{"prioridad", "accion", "justificacion_tecnica", "recomendacion_mitigacion"}) {
             if (text(input, field) == null || text(input, field).isBlank()) {
                 return Outcome.error(field + " is required");

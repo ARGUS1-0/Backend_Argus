@@ -73,17 +73,19 @@ class AgentToolsTest {
     void submitAlwaysWritesTheFindingChosenByTheOrchestrator() throws Exception {
         AgentFindingContext saved = new AgentFindingContext("v-1", null, "t", null, "open", null, "critical", null,
                 null, null, null, null, null, null, List.of(),
-                new AgentFindingContext.Analysis("CRITICA", "Parchear", "x", "y", null, Instant.now()), null);
+                new AgentFindingContext.Analysis("CRITICA", "Parchear", "x", "y", null, null, Instant.now()), null);
         when(gateway.recordAnalysis(eq("v-1"), any())).thenReturn(Optional.of(saved));
 
         AgentTools.Outcome outcome = tools.execute("v-1", "submit_analysis", json("""
                 {"prioridad":"CRITICA","accion":"Parchear","justificacion_tecnica":"x",
-                 "recomendacion_mitigacion":"y","slack_target_user":"U0123ABCD"}"""));
+                 "recomendacion_mitigacion":"y","slack_target_user":"U0123ABCD",
+                 "rol_responsable":"Administrador de bases de datos"}"""));
 
         assertSame(saved, outcome.submitted());
         ArgumentCaptor<AgentAnalysisRequest> captor = ArgumentCaptor.forClass(AgentAnalysisRequest.class);
         verify(gateway).recordAnalysis(eq("v-1"), captor.capture());
         assertEquals("U0123ABCD", captor.getValue().slackTargetUser());
+        assertEquals("Administrador de bases de datos", captor.getValue().rolResponsable());
     }
 
     @Test

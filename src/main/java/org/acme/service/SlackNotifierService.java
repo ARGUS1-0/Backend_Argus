@@ -14,12 +14,16 @@ import org.acme.rest.dto.agent.AgentFindingContext;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * Avisa al custodio del activo por Slack (Block Kit) cuando la prioridad del agente supera el umbral.
+ * Avisa por Slack (Block Kit) cuando la prioridad del agente supera el umbral. Las CRÍTICAS llevan un mensaje propio
+ * (vulnerabilidad, CVSS, mitigación y rol) para SLACK_CRITICAL_USER y el custodio; las demás, el aviso al custodio.
  * El SOC no recibe alertas individuales: las ve en el dashboard. Cada intento queda en {@code notification_logs}.
  */
 @ApplicationScoped
@@ -48,25 +52,55 @@ public class SlackNotifierService {
     @ConfigProperty(name = "argus.dashboard.url")
     String dashboardUrl;
 
+    /**
+     * Persona fija que recibe todas las CRÍTICAS (Slack ID U…/W… o canal C…/#nombre), además del custodio.
+     * Vacío = solo el custodio (o SLACK_DEFAULT_CHANNEL).
+     */
+    @ConfigProperty(name = "argus.slack.critical-user")
+    Optional<String> criticalUser;
+
+    /**
+     * CRÍTICA: mensaje con el esqueleto (vulnerabilidad, CVSS, mitigación, rol) a la persona fija y al custodio.
+     * ALTA (o lo que diga SLACK_MIN_PRIORITY): el aviso de siempre al custodio.
+     */
     @Transactional
     public Outcome notifyIfNeeded(AgentFindingContext finding) {
         AgentFindingContext.Analysis analysis = finding.analysis();
         if (analysis == null) return Outcome.SKIPPED_BELOW_THRESHOLD;
         Vulnerability.Severity severity = AgentGatewayService.parsePriority(analysis.prioridad());
+        if (severity == Vulnerability.Severity.CRITICAL) return notifyCritical(finding);
         if (!meetsThreshold(severity, minPriority)) return Outcome.SKIPPED_BELOW_THRESHOLD;
 
         String channel = channelFor(analysis.slackTargetUser(), defaultChannel.orElse(""));
-        ObjectNode message = message(finding, channel);
+        return deliver(finding, channel, message(finding, channel));
+    }
 
+    private Outcome notifyCritical(AgentFindingContext finding) {
+        List<String> destinations = criticalDestinations(criticalUser.orElse(""),
+                finding.analysis().slackTargetUser(), defaultChannel.orElse(""));
+        if (destinations.isEmpty()) {
+            return deliver(finding, "", criticalMessage(finding, ""));
+        }
+        Outcome overall = null;
+        for (String destination : destinations) {
+            Outcome outcome = deliver(finding, destination, criticalMessage(finding, destination));
+            // Basta un envío fallido para reportar FAILED; si nada se pudo mandar por falta de token, NOT_CONFIGURED.
+            if (overall == null || outcome == Outcome.FAILED) overall = outcome;
+        }
+        return overall;
+    }
+
+    /** Envía un mensaje (o lo simula sin token) y deja el intento en notification_logs. */
+    private Outcome deliver(AgentFindingContext finding, String channel, ObjectNode message) {
         Outcome outcome;
         String detail;
         if (!slack.configured()) {
             outcome = Outcome.NOT_CONFIGURED;
             detail = "SLACK_BOT_TOKEN not configured; message not sent";
-            LOG.infof("[slack:dry-run] %s %s -> %s", analysis.prioridad(), finding.title(), channel);
+            LOG.infof("[slack:dry-run] %s %s -> %s", finding.analysis().prioridad(), finding.title(), channel);
         } else if (channel.isBlank()) {
             outcome = Outcome.FAILED;
-            detail = "No Slack user ID from the agent and SLACK_DEFAULT_CHANNEL is empty";
+            detail = "No Slack user ID from the agent, SLACK_CRITICAL_USER and SLACK_DEFAULT_CHANNEL are empty";
         } else {
             SlackClient.Result result = slack.postMessage(message);
             outcome = result.ok() ? Outcome.SENT : Outcome.FAILED;
@@ -120,6 +154,64 @@ public class SlackNotifierService {
             if (SLACK_USER_ID.matcher(id).matches()) return id;
         }
         return fallback == null ? "" : fallback.trim();
+    }
+
+    /**
+     * Destinos de una CRÍTICA, sin repetir: la persona fija (SLACK_CRITICAL_USER) y el custodio que encontró el
+     * agente. Si el agente no encontró custodio, el canal por defecto solo se usa cuando tampoco hay persona fija.
+     */
+    static List<String> criticalDestinations(String fixed, String custodian, String fallback) {
+        Set<String> destinations = new LinkedHashSet<>();
+        String fixedId = fixed == null ? "" : fixed.trim().replaceFirst("^<@(.*)>$", "$1");
+        if (!fixedId.isEmpty()) destinations.add(fixedId);
+        String custodianId = channelFor(custodian, "");
+        if (!custodianId.isEmpty()) destinations.add(custodianId);
+        if (destinations.isEmpty() && fallback != null && !fallback.isBlank()) destinations.add(fallback.trim());
+        return List.copyOf(destinations);
+    }
+
+    /**
+     * Mensaje de las CRÍTICAS con el esqueleto pedido: nombre de la vulnerabilidad, CVSS, recomendación de
+     * mitigación y rol que debe mitigarla.
+     */
+    ObjectNode criticalMessage(AgentFindingContext finding, String channel) {
+        AgentFindingContext.Analysis analysis = finding.analysis();
+        String cvss = finding.cvssScore() == null ? "N/D" : finding.cvssScore().toPlainString();
+        String role = analysis.rolResponsable() == null || analysis.rolResponsable().isBlank()
+                ? "_Sin rol asignado por el agente: el SOC debe definirlo._"
+                : escape(analysis.rolResponsable());
+        String asset = finding.assets() == null || finding.assets().isEmpty()
+                ? "Activo no inventariado" : finding.assets().get(0).name();
+
+        ObjectNode root = objectMapper.createObjectNode();
+        root.put("channel", channel);
+        root.put("text", ":rotating_light: Argus: vulnerabilidad CRÍTICA – " + finding.title() + " (CVSS " + cvss + ")");
+        ArrayNode blocks = root.putArray("blocks");
+
+        blocks.addObject().put("type", "header").putObject("text").put("type", "plain_text")
+                .put("text", ":rotating_light: Vulnerabilidad CRÍTICA");
+
+        section(blocks, "*Nombre de la vulnerabilidad*\n" + escape(truncate(finding.title(), 500))
+                + (finding.cveId() == null ? "" : " (" + escape(finding.cveId()) + ")"));
+
+        ObjectNode fields = blocks.addObject().put("type", "section");
+        ArrayNode list = fields.putArray("fields");
+        field(list, "*CVSS*\n" + cvss);
+        field(list, "*Rol que debe mitigarla*\n" + role);
+
+        section(blocks, "*Recomendación de mitigación*\n" + escape(truncate(analysis.recomendacionMitigacion(), 2800)));
+
+        ObjectNode context = blocks.addObject().put("type", "context");
+        context.putArray("elements").addObject().put("type", "mrkdwn")
+                .put("text", "Activo: " + escape(asset) + " · Plazo: " + sla(Vulnerability.Severity.CRITICAL)
+                        + " · Hallazgo `" + finding.id() + "` · <" + dashboardUrl + "|Abrir en Argus>");
+        return root;
+    }
+
+    /** Escapa &, < y > (Slack los usa para menciones y enlaces): el texto del agente o de Nessus no puede pingear a nadie. */
+    static String escape(String value) {
+        if (value == null) return "";
+        return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
 
     static String sla(Vulnerability.Severity severity) {

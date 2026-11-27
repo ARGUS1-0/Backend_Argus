@@ -55,12 +55,13 @@ class AgentGatewayServiceTest {
                 "CRITICA", "Parchear",
                 "Redis expuesto sin contraseña en un activo de Transporte con datos de sesión.",
                 "Habilitar requirepass.\nRestringir el puerto 6379 a la red interna.",
-                "@custodio_transporte")).orElseThrow();
+                "@custodio_transporte", "Administrador de bases de datos")).orElseThrow();
 
         assertEquals("critical", context.iaSeverity());
         assertEquals("CRITICA", context.analysis().prioridad());
         assertEquals("Parchear", context.analysis().accion());
         assertEquals("@custodio_transporte", context.analysis().slackTargetUser());
+        assertEquals("Administrador de bases de datos", context.analysis().rolResponsable());
         assertNotNull(context.analysis().analyzedAt());
         assertEquals("open", context.status(), "el estado del SOC no lo cambia el agente");
 
@@ -75,10 +76,10 @@ class AgentGatewayServiceTest {
     @Test
     void invalidAnalysisDoesNotTouchTheFinding() {
         assertThrows(InvalidRequestException.class, () -> service.recordAnalysis("v-1",
-                new AgentAnalysisRequest("URGENTE", "Parchear", "x", "y", null)));
+                new AgentAnalysisRequest("URGENTE", "Parchear", "x", "y", null, null)));
         assertEquals(Vulnerability.Severity.PENDING, vulnerability.iaSeverityLabel);
         assertTrue(service.recordAnalysis("missing",
-                new AgentAnalysisRequest("ALTA", "Parchear", "x", "y", null)).isEmpty());
+                new AgentAnalysisRequest("ALTA", "Parchear", "x", "y", null, null)).isEmpty());
     }
 
     @Test

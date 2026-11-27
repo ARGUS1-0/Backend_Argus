@@ -61,7 +61,8 @@ Equipo: Josué (backend, infraestructura, PM), Samu (agente IA y algoritmo de ri
   "accion": "Parchear | Monitorear | Ignorar",
   "justificacion_tecnica": "string",
   "recomendacion_mitigacion": "string",
-  "slack_target_user": "@custodio_id"
+  "slack_target_user": "@custodio_id",
+  "rol_responsable": "Administrador de bases de datos"
 }
 ```
 
