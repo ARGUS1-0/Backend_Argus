@@ -204,4 +204,4 @@ const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/v1/vulnerabiliti
 - Unitarias: `./mvnw test`
 - De punta a punta contra Kafka y MySQL locales: `./mvnw verify -DskipITs=false` (requiere el compose levantado)
 
-Firebase es opcional. Guarda el JSON de servicio fuera del repositorio y configura `FIREBASE_SERVICE_ACCOUNT_LOCATION` cuando lo uses.
+Para probar la API desde el dashboard, cada integrante guarda su JSON autorizado de Firebase Admin como `firebase-admin.json` junto al `pom.xml`. Git ignora ese archivo. El `.env` local debe tener `FIREBASE_SERVICE_ACCOUNT_LOCATION=firebase-admin.json` y `FIREBASE_PROJECT_ID` con el mismo valor que `NEXT_PUBLIC_FIREBASE_PROJECT_ID` del frontend. Arranca Quarkus desde esta carpeta para que encuentre la ruta relativa. Si guardas el JSON fuera del proyecto, usa su ruta absoluta.
