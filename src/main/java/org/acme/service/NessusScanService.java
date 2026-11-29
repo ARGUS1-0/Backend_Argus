@@ -58,6 +58,13 @@ public class NessusScanService {
     @ConfigProperty(name = "argus.nessus.export-mode", defaultValue = "auto")
     String exportMode = "auto";
 
+    /**
+     * auto: lanza por API y, si la edición lo bloquea (Essentials responde 412), importa la ejecución más reciente
+     * lanzada desde Nessus | launch: solo lanza | import: nunca lanza, siempre importa la más reciente.
+     */
+    @ConfigProperty(name = "argus.nessus.launch-mode", defaultValue = "auto")
+    String launchMode = "auto";
+
     public boolean configured() {
         return nessus.configured() && scanId.isPresent();
     }
@@ -82,22 +89,69 @@ public class NessusScanService {
             run.trigger = trigger;
             run.requestedBy = requestedBy;
             run.nessusScanId = scanId.get();
+            String mode = launchMode == null ? "auto" : launchMode.trim().toLowerCase(Locale.ROOT);
             try {
-                ScanTargetResolver.Targets resolved = targets.resolve();
-                run.targets = String.join(",", resolved.ips());
-                run.targetsSource = resolved.source();
-                run.nessusScanUuid = nessus.launch(run.nessusScanId, resolved.ips());
-                run.status = ScanRun.Status.RUNNING;
-                run.message = resolved.ips().isEmpty()
-                        ? "Scanning the targets configured in the Nessus scan"
-                        : "Scanning " + resolved.ips().size() + " targets from " + resolved.source();
-                LOG.infof("Nessus scan %d launched (%s, %s): %s", run.nessusScanId, trigger, requestedBy, run.targets);
+                if (mode.equals("import")) {
+                    attachToLatestRun(run, "NESSUS_LAUNCH_MODE=import");
+                } else {
+                    launch(run, trigger, requestedBy, mode);
+                }
+            } catch (ScanException ex) {
+                throw ex;
             } catch (RuntimeException ex) {
                 fail(run, ex.getMessage());
             }
             entityManager.persist(run);
             return run;
         });
+    }
+
+    void launch(ScanRun run, ScanRun.Trigger trigger, String requestedBy, String mode) {
+        ScanTargetResolver.Targets resolved = targets.resolve();
+        try {
+            run.nessusScanUuid = nessus.launch(run.nessusScanId, resolved.ips());
+        } catch (NessusClient.NessusException ex) {
+            if (!mode.equals("auto") || !ex.blockedByEdition()) throw ex;
+            LOG.infof("Nessus blocked the launch (%s); importing the latest run started in Nessus", ex.getMessage());
+            attachToLatestRun(run, "this Nessus edition cannot launch scans through the API");
+            return;
+        }
+        run.targets = String.join(",", resolved.ips());
+        run.targetsSource = resolved.source();
+        run.status = ScanRun.Status.RUNNING;
+        run.message = resolved.ips().isEmpty()
+                ? "Scanning the targets configured in the Nessus scan"
+                : "Scanning " + resolved.ips().size() + " targets from " + resolved.source();
+        LOG.infof("Nessus scan %d launched (%s, %s): %s", run.nessusScanId, trigger, requestedBy, run.targets);
+    }
+
+    /**
+     * Sigue la ejecución más reciente del escaneo en lugar de lanzar una nueva. La máquina de estados de siempre
+     * espera a que termine (si sigue corriendo en Nessus) y la ingesta. Los objetivos son los del escaneo en Nessus.
+     * Con el horario de Argus, una ejecución ya importada no se vuelve a importar.
+     */
+    void attachToLatestRun(ScanRun run, String reason) {
+        NessusClient.HistoryEntry latest = nessus.latestHistory(run.nessusScanId)
+                .orElseThrow(() -> new NessusClient.NessusException("Nessus scan " + run.nessusScanId
+                        + " has no runs yet. Launch it once in the Nessus web UI (or give it a schedule there), then try again"));
+        if (run.trigger == ScanRun.Trigger.SCHEDULED && alreadyImported(latest.historyId())) {
+            throw new ScanException(409, "No new Nessus run since the last import (history " + latest.historyId() + ")");
+        }
+        run.nessusScanUuid = latest.uuid();
+        run.nessusHistoryId = latest.historyId();
+        run.targetsSource = "nessus";
+        run.status = ScanRun.Status.RUNNING;
+        run.message = "Importing the latest Nessus run (history " + latest.historyId() + ", " + latest.status()
+                + "): " + reason;
+        LOG.infof("Nessus scan %d: importing history %d (%s)", run.nessusScanId, latest.historyId(), latest.status());
+    }
+
+    private boolean alreadyImported(long historyId) {
+        return entityManager.createQuery("select count(r) from ScanRun r where r.nessusHistoryId = :history"
+                        + " and r.status <> :failed", Long.class)
+                .setParameter("history", historyId)
+                .setParameter("failed", ScanRun.Status.FAILED)
+                .getSingleResult() > 0;
     }
 
     public List<ScanRun> recent(int limit) {
@@ -199,8 +253,10 @@ public class NessusScanService {
             run.published = result.published();
             run.ingestScanId = result.scanId();
             run.finishedAt = Instant.now();
-            run.message = result.published() + " Medium+ findings sent for analysis" + note;
-            LOG.infof("Nessus scan run %s ingested: %d findings", run.id, result.published());
+            run.message = result.published() + " Medium+ findings sent for analysis" + note
+                    + (result.resolved() > 0 ? "; " + result.resolved() + " no longer detected, marked as resolved" : "");
+            LOG.infof("Nessus scan run %s ingested: %d findings, %d auto-resolved", run.id, result.published(),
+                    result.resolved());
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted while ingesting the scan", ex);

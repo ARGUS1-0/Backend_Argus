@@ -98,6 +98,13 @@ sigue este flujo:
    - **ALTA** (o desde `SLACK_MIN_PRIORITY`): el aviso al custodio (DM si el agente encontró su Slack ID; si no, a
      `SLACK_DEFAULT_CHANNEL`).
 
+**Respaldo sin IA** (`ScannerAlertService`). Si el agente está apagado (sin `ANTHROPIC_API_KEY`), cada 30 s se avisan por
+Slack los hallazgos que Nessus marcó como High o Critical y que aún no tienen análisis ni notificación previa (una sola
+vez cada uno). La prioridad es la de Nessus (Critical → CRÍTICA, High → ALTA) y la mitigación es la solución de Nessus.
+El destinatario es el custodio del CI de iTop que tiene ese IP:puerto: basta escribir `Custodio Slack: U0123ABCD` en su
+descripción. Sin custodio, se usan `SLACK_CRITICAL_USER` o `SLACK_DEFAULT_CHANNEL` como siempre.
+`SLACK_SCANNER_FALLBACK` acepta `auto` (por defecto: solo con el agente apagado), `on` y `off`.
+
 El análisis se dispara de dos formas:
 
 - **Automática:** cada 30 s, `AgentScheduler` toma hasta 3 hallazgos `PENDING` y los analiza. Un hallazgo que falla
@@ -161,6 +168,13 @@ las 02:00 en `NESSUS_SCAN_TIMEZONE`. El valor `off` lo desactiva.
 El estado de cada escaneo vive en la tabla `scan_runs` y un job lo avanza cada 20 s, así que un escaneo en curso no
 se pierde si el backend se reinicia.
 
+> **Nessus Essentials no deja lanzar escaneos por API** (responde `412 API is not available`). Con
+> `NESSUS_LAUNCH_MODE=auto` (por defecto), "Escanear ahora" importa la ejecución más reciente del escaneo
+> `NESSUS_SCAN_ID`, lanzada en la interfaz de Nessus o con su horario; si sigue corriendo, Argus espera a que termine.
+> Para automatizarlo, programa el escaneo en Nessus (Schedule) y pon `NESSUS_SCAN_CRON` (p. ej. `0 */30 * * * ?`):
+> cada corrida importa la ejecución nueva y omite las ya importadas. En ese modo los objetivos son los del escaneo en
+> Nessus, no los de iTop. `import` nunca intenta lanzar y `launch` falla si Nessus lo bloquea.
+>
 > **Nessus Essentials.** No permite exportar por API (ni CSV ni `.nessus`), pero sí leer los resultados. Con
 > `NESSUS_EXPORT_MODE=auto` (por defecto) Argus intenta exportar y, si Nessus lo bloquea, lee los hallazgos Medium+ por
 > la API. `api` se salta el intento de exportar y `export` solo exporta (falla en Essentials). El escaneo base (política, credenciales) se crea una vez en la interfaz de Nessus, porque la API de

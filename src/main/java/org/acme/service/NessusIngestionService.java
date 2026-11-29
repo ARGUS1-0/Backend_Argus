@@ -12,7 +12,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -23,11 +25,22 @@ public class NessusIngestionService {
     private static final Logger LOG = Logger.getLogger(NessusIngestionService.class);
     private static final int MAX_IN_FLIGHT = 32;
 
-    public record IngestResult(String scanId, String topic, int published) {
+    /** @param resolved hallazgos que el reporte ya no trae y se cerraron solos ({@link ScanReconciliationService}) */
+    public record IngestResult(String scanId, String topic, int published, int resolved) {
+        public IngestResult(String scanId, String topic, int published) {
+            this(scanId, topic, published, 0);
+        }
     }
 
     @Inject
     NessusParserService parser;
+
+    @Inject
+    ScanReconciliationService reconciliation;
+
+    /** Cierra los hallazgos que el re-escaneo ya no detecta en los hosts escaneados. */
+    @ConfigProperty(name = "argus.ingest.auto-resolve", defaultValue = "true")
+    boolean autoResolve = true;
 
     @Inject
     VulnerabilityEventFactory eventFactory;
@@ -53,10 +66,12 @@ public class NessusIngestionService {
      * parsing and asset lookup are blocking. The returned stage completes once every record is acked.
      */
     public CompletionStage<IngestResult> ingest(InputStream csv, String fileName) throws IOException {
-        List<NessusFinding> findings = parser.parse(csv);
+        NessusParserService.Report report = parser.parseReport(csv);
+        List<NessusFinding> findings = report.findings();
         if (resolveAssets) resolveAssetsBestEffort(findings);
 
         String scanId = UUID.randomUUID().toString();
+        int resolved = autoResolve ? resolveMissingBestEffort(report, fileName) : 0;
         List<VulnerabilityIngestEvent> events = findings.stream()
                 .map(finding -> eventFactory.create(finding, scanId, fileName))
                 .toList();
@@ -76,10 +91,23 @@ public class NessusIngestionService {
         }
 
         return chain.thenApply(ignored -> {
-            LOG.infof("Published %d STIX events from '%s' to topic %s (scan_id=%s)",
-                    findings.size(), fileName, topic, scanId);
-            return new IngestResult(scanId, topic, findings.size());
+            LOG.infof("Published %d STIX events from '%s' to topic %s (scan_id=%s, auto-resolved=%d)",
+                    findings.size(), fileName, topic, scanId, resolved);
+            return new IngestResult(scanId, topic, findings.size(), resolved);
         });
+    }
+
+    /** El cierre automático no debe frenar la ingesta: si falla la BD, se publica igual y se registra. */
+    private int resolveMissingBestEffort(NessusParserService.Report report, String fileName) {
+        if (reconciliation == null) return 0;
+        Set<String> currentKeys = new HashSet<>();
+        for (NessusFinding finding : report.findings()) currentKeys.add(eventFactory.kafkaKey(finding));
+        try {
+            return reconciliation.resolveMissing(report.scannedHosts(), currentKeys, fileName);
+        } catch (RuntimeException ex) {
+            LOG.warnf("Auto-resolve skipped for '%s': %s", fileName, ex.getMessage());
+            return 0;
+        }
     }
 
     /** Inventory enrichment must not block the pipeline: on DB failure events go out as NOT_CHECKED. */

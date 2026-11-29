@@ -37,6 +37,15 @@ public class UserDirectory {
         return user;
     }
 
+    /** Autor de los cambios que hace Argus solo (cierre por re-escaneo, reapertura). No es un usuario de Firebase. */
+    static final TokenVerifier.AuthenticatedUser SYSTEM =
+            new TokenVerifier.AuthenticatedUser("argus-system", "system@argus.invalid", "Argus (automático)");
+
+    /** La fila del usuario de sistema; se crea la primera vez. Debe llamarse dentro de una transacción. */
+    public User system() {
+        return ensure(SYSTEM);
+    }
+
     /** users.email es UNIQUE y NOT NULL: sin email (o si ya lo usa otro uid) se usa uno sintético. */
     private String emailFor(TokenVerifier.AuthenticatedUser principal) {
         String email = principal.email();

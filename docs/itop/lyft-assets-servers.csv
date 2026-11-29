@@ -1,0 +1,13 @@
+name,org_id->name,business_criticity,status,managementip,description
+TRA-01 Redis Sesiones de viaje,My Company/Department,high,production,172.30.0.11,"Arquitectura de Transporte. Cache de sesiones de conductores y pasajeros. Tecnologia: Redis 4.0.14. Expuesto en 172.30.0.11:6379"
+TRA-02 Dashboard web de Transporte,My Company/Department,medium,production,172.30.0.12,"Arquitectura de Transporte. Dashboard web de operacion de viajes. Tecnologia: Node.js (Juice Shop). Expuesto en 172.30.0.12:3000"
+TRA-03 Proxy de entrada Nginx,My Company/Department,high,production,172.30.0.13,"Arquitectura de Transporte. Proxy inverso de las apps Android, iOS y web. Tecnologia: Nginx 1.14.0. Expuesto en 172.30.0.13:80"
+ANA-01 Base de datos operacional MySQL,My Company/Department,medium,production,172.30.0.21,"Arquitectura de Analitica. ANA-01 Bases de datos operacionales que publican cambios a ANA-04. Tecnologia: MySQL 5.5. Expuesto en 172.30.0.21:3306"
+ANA-10 CI/CD Jenkins,My Company/Department,high,production,172.30.0.22,"Arquitectura de Analitica. ANA-10 Herramientas y flujos de CI/CD. Tecnologia: Jenkins 2.150.1. Expuesto en 172.30.0.22:8080"
+ANA-12 Portal de reportes Apache,My Company/Department,medium,production,172.30.0.23,"Arquitectura de Analitica. Portal interno de reportes analiticos. Tecnologia: Apache httpd 2.4.49. Expuesto en 172.30.0.23:80"
+CRM-01 Base de clientes MongoDB,My Company/Department,high,production,172.30.0.31,"Arquitectura de CRM. Perfiles de clientes con datos personales (PII). Tecnologia: MongoDB 3.4. Expuesto en 172.30.0.31:27017"
+CRM-02 Cola de mensajes RabbitMQ,My Company/Department,medium,production,172.30.0.32,"Arquitectura de CRM. Cola de eventos de campanas y notificaciones. Tecnologia: RabbitMQ 3.6. Expuesto en 172.30.0.32:15672"
+CRM-03 Cache Memcached,My Company/Department,low,production,172.30.0.33,"Arquitectura de CRM. Cache de consultas del CRM. Tecnologia: Memcached 1.4. Expuesto en 172.30.0.33:11211"
+ERP-01 Base financiera PostgreSQL,My Company/Department,high,production,172.30.0.41,"Arquitectura de ERP. Contabilidad y pagos a conductores (datos financieros). Tecnologia: PostgreSQL 9.6. Expuesto en 172.30.0.41:5432"
+ERP-02 Servidor de aplicaciones Tomcat,My Company/Department,high,production,172.30.0.42,"Arquitectura de ERP. Servidor de la aplicacion ERP. Tecnologia: Apache Tomcat 8.0. Expuesto en 172.30.0.42:8080"
+ERP-03 Redis de colas ERP,My Company/Department,medium,production,172.30.0.43,"Arquitectura de ERP. Colas de trabajos de facturacion. Tecnologia: Redis 3.2. Expuesto en 172.30.0.43:6379"

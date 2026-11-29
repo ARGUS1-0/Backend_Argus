@@ -10,6 +10,7 @@ import java.io.InputStream;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -106,6 +107,55 @@ class NessusScanServiceTest {
     }
 
     @Test
+    void launchBlockedByTheEditionImportsTheLatestNessusRun() throws Exception {
+        service.targets = mock(ScanTargetResolver.class);
+        when(service.targets.resolve()).thenReturn(new ScanTargetResolver.Targets("itop", List.of("172.30.0.11")));
+        when(nessus.launch(eq(7L), anyList())).thenThrow(new NessusClient.NessusException(
+                NessusClient.describe("launch", 412) + ": API is not available", 412));
+        when(nessus.latestHistory(7L)).thenReturn(Optional.of(new NessusClient.HistoryEntry(40L, "uuid-40", "completed")));
+
+        ScanRun run = queued();
+        service.launch(run, ScanRun.Trigger.MANUAL, "soc@argus", "auto");
+
+        assertEquals(ScanRun.Status.RUNNING, run.status);
+        assertEquals("uuid-40", run.nessusScanUuid);
+        assertEquals(40L, run.nessusHistoryId);
+        assertEquals("nessus", run.targetsSource);
+
+        // La máquina de estados de siempre la ingesta leyendo la API de resultados.
+        when(nessus.state(7L, "uuid-40")).thenReturn(new NessusClient.ScanState("completed", 40L));
+        when(nessus.requestCsvExport(7L, 40L)).thenThrow(new NessusClient.NessusException("API is not available", 412));
+        when(apiReport.buildCsv(7L, 40L)).thenReturn("Plugin ID,Risk\n".getBytes());
+        when(ingestion.ingest(any(InputStream.class), anyString())).thenReturn(
+                CompletableFuture.completedFuture(new NessusIngestionService.IngestResult("scan-3", "nessus-raw-events", 12)));
+
+        service.advance(run);
+
+        assertEquals(ScanRun.Status.COMPLETED, run.status);
+        assertEquals(12, run.published);
+    }
+
+    @Test
+    void importWithoutAnyNessusRunExplainsWhatToDo() {
+        when(nessus.latestHistory(7L)).thenReturn(Optional.empty());
+
+        var ex = assertThrows(NessusClient.NessusException.class,
+                () -> service.attachToLatestRun(queued(), "NESSUS_LAUNCH_MODE=import"));
+        assertTrue(ex.getMessage().contains("Nessus web UI"));
+    }
+
+    @Test
+    void launchOnlyModeDoesNotFallBack() {
+        service.targets = mock(ScanTargetResolver.class);
+        when(service.targets.resolve()).thenReturn(new ScanTargetResolver.Targets("scan", List.of()));
+        when(nessus.launch(eq(7L), anyList())).thenThrow(new NessusClient.NessusException("blocked", 412));
+
+        assertThrows(NessusClient.NessusException.class,
+                () -> service.launch(queued(), ScanRun.Trigger.MANUAL, "soc@argus", "launch"));
+        verify(nessus, never()).latestHistory(anyLong());
+    }
+
+    @Test
     void stuckScansTimeOut() {
         ScanRun run = running();
         run.createdAt = Instant.now().minus(Duration.ofHours(7));
@@ -124,6 +174,15 @@ class NessusScanServiceTest {
 
         assertEquals(List.of("10.128.0.10", "10.128.0.11"), ScanTargetResolver.extractIps(itop, ""));
         assertEquals(List.of("10.128.0.11"), ScanTargetResolver.extractIps(itop, "managementip"));
+    }
+
+    private static ScanRun queued() {
+        ScanRun run = new ScanRun();
+        run.id = "run-2";
+        run.trigger = ScanRun.Trigger.MANUAL;
+        run.nessusScanId = 7L;
+        run.createdAt = Instant.now();
+        return run;
     }
 
     private static ScanRun running() {

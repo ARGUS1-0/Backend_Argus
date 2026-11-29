@@ -57,6 +57,7 @@ public class NessusApiReportBuilder {
             long hostId = host.path("host_id").asLong();
             JsonNode hostDetails = nessus.hostDetails(scanId, hostId, historyId);
             String ip = firstText(hostDetails.path("info").path("host-ip"), host.path("hostname"));
+            int before = rows.size();
             for (JsonNode vuln : hostDetails.path("vulnerabilities")) {
                 int severity = vuln.path("severity").asInt(0);
                 if (severity < minSeverity) continue;
@@ -64,10 +65,22 @@ public class NessusApiReportBuilder {
                 JsonNode plugin = nessus.pluginDetails(scanId, hostId, pluginId, historyId);
                 rows.addAll(rows(ip, severity, vuln.path("plugin_name").asText(null), plugin));
             }
+            if (rows.size() == before && ip != null) rows.add(scannedHostRow(ip));
         }
         LOG.infof("Nessus scan %d (history %s) read through the API: %d rows", scanId, historyId, rows.size());
         return toCsv(rows).getBytes(StandardCharsets.UTF_8);
     }
+
+    /**
+     * Fila de riesgo None para un host escaneado sin hallazgos Medium+. El parser la descarta por el umbral, pero así
+     * sabe que el host se escaneó y puede cerrar los hallazgos que ya no aparecen ({@link ScanReconciliationService}).
+     */
+    static List<String> scannedHostRow(String ip) {
+        return List.of(SCANNED_HOST_PLUGIN_ID, "", "", "", "", "None", ip, "", "0",
+                "Host escaneado sin hallazgos Medium+ (marcador de Argus)", "", "", "", "", "");
+    }
+
+    static final String SCANNED_HOST_PLUGIN_ID = "0";
 
     /** Una fila por puerto en el que Nessus reportó el plugin. */
     static List<List<String>> rows(String ip, int severity, String fallbackName, JsonNode plugin) {

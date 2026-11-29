@@ -51,3 +51,7 @@ firebase-*.json
 .certs/
 
 docs/output_by_year/
+
+# Respaldos locales del .env (tienen secretos)
+.env.bak
+.env.*.bak

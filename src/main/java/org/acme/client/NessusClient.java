@@ -161,6 +161,28 @@ public class NessusClient {
         return new ScanState(status, historyId);
     }
 
+    /** Una ejecución del escaneo según su historial en Nessus. */
+    public record HistoryEntry(long historyId, String uuid, String status) {
+    }
+
+    /**
+     * Ejecución más reciente del escaneo (mayor history_id). Sirve en ediciones que no permiten lanzar por API
+     * (Essentials responde 412): el escaneo se lanza en la interfaz o con el horario de Nessus y Argus lo importa.
+     */
+    public Optional<HistoryEntry> latestHistory(long scanId) {
+        JsonNode response = call("scan details", () -> api.details(keys(), scanId));
+        HistoryEntry latest = null;
+        for (JsonNode entry : response.path("history")) {
+            long id = entry.path("history_id").asLong(-1);
+            String uuid = entry.path("uuid").asText(null);
+            if (id < 0 || uuid == null) continue;
+            if (latest == null || id > latest.historyId()) {
+                latest = new HistoryEntry(id, uuid, entry.path("status").asText("unknown"));
+            }
+        }
+        return Optional.ofNullable(latest);
+    }
+
     /** @return el id del archivo de exportación */
     public String requestCsvExport(long scanId, Long historyId) {
         JsonNode response = call("export", () -> api.export(keys(), scanId, historyId, "{\"format\":\"csv\"}"));

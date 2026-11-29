@@ -60,16 +60,20 @@ public class AgentResource {
     boolean autoEnabled;
 
     /** Qué partes del flujo están configuradas (sin exponer secretos). */
+    /** @param simulatedAgent el agente simulado (reglas + Inteligencia de amenazas, sin LLM) está activo */
     public record Status(boolean claudeEnabled, String model, boolean autoAnalysis, boolean itopConfigured,
-                         boolean slackConfigured) {
+                         boolean slackConfigured, boolean simulatedAgent) {
     }
+
+    @Inject
+    org.acme.service.SimulatedAgentService simulated;
 
     @GET
     @Path("/status")
     @Operation(summary = "Which parts of the agent flow are configured (Claude, auto-analysis, iTop, Slack)")
     public Status status() {
         return new Status(orchestrator.available(), model, autoEnabled && orchestrator.available(),
-                itop.configured(), slack.configured());
+                itop.configured(), slack.configured(), simulated.active());
     }
 
     @GET

@@ -23,6 +23,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -66,9 +67,23 @@ public class NessusParserService {
      * El formato se detecta por el contenido, no por la extensión. Consume y cierra el stream.
      */
     public List<NessusFinding> parse(InputStream input) throws IOException {
+        return parseReport(input).findings();
+    }
+
+    /**
+     * Hallazgos aceptados y hosts escaneados. {@code scannedHosts} incluye los hosts que solo tienen filas por debajo
+     * de min-risk: sirve para saber que un hallazgo que ya no aparece en ese host se corrigió.
+     */
+    public record Report(List<NessusFinding> findings, Set<String> scannedHosts) {
+    }
+
+    /** Igual que {@link #parse(InputStream)}, pero también devuelve los hosts que aparecen en el reporte. */
+    public Report parseReport(InputStream input) throws IOException {
         NessusFinding.Risk threshold = minRisk == null ? NessusFinding.Risk.MEDIUM : minRisk;
         Map<String, NessusFinding> findings = new LinkedHashMap<>();
+        Set<String> hosts = new LinkedHashSet<>();
         Consumer<NessusFinding> sink = parsed -> {
+            if (parsed.hostIp != null && !parsed.hostIp.isBlank()) hosts.add(parsed.hostIp.trim());
             if (parsed.riskLevel == null || parsed.riskLevel.compareTo(threshold) < 0) return;
             findings.merge(aggregationKey(parsed), parsed, NessusParserService::mergeRows);
         };
@@ -87,7 +102,7 @@ public class NessusParserService {
             finding.cveId = finding.cveIds.isEmpty() ? null : finding.cveIds.iterator().next();
             NessusStixMapper.map(finding, timestamp);
         }
-        return result;
+        return new Report(result, hosts);
     }
 
     private static void parseCsv(InputStream input, Consumer<NessusFinding> sink) throws IOException {
