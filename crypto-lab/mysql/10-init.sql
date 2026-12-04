@@ -1,0 +1,2 @@
+ALTER DATABASE argus_crypto ENCRYPTION = 'Y';
+ALTER USER 'argus'@'%' REQUIRE X509;

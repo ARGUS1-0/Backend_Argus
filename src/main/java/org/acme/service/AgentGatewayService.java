@@ -10,10 +10,12 @@ import org.acme.domain.entity.Vulnerability;
 import org.acme.rest.dto.agent.AgentAnalysisRequest;
 import org.acme.rest.dto.agent.AgentFindingContext;
 import org.acme.rest.dto.agent.AssetLookupResponse;
+import org.acme.security.AnalysisSigner;
 
 import java.text.Normalizer;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -35,6 +37,11 @@ public class AgentGatewayService {
 
     @Inject
     EntityManager entityManager;
+
+    @Inject
+    AnalysisSigner analysisSigner;
+
+    public record AnalysisIntegrity(boolean signed, boolean verified, String signature) {}
 
     /** Hallazgos sin análisis de la IA (PENDING) y aún activos para el SOC; primero los de mayor CVSS. */
     @Transactional
@@ -74,9 +81,17 @@ public class AgentGatewayService {
         vulnerability.iaRecommendation = analysis.recomendacionMitigacion().trim();
         String target = analysis.slackTargetUser();
         vulnerability.iaSlackTarget = target == null || target.isBlank() ? null : target.trim();
-        vulnerability.iaAnalyzedAt = Instant.now();
+        vulnerability.iaAnalyzedAt = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+        vulnerability.iaEvidenceSignature = analysisSigner.sign(vulnerability);
         // TODO: publicar en analyzed-risks para que SlackNotifierClient avise al custodio si supera el umbral.
         return Optional.of(toContext(vulnerability));
+    }
+
+    @Transactional
+    public Optional<AnalysisIntegrity> analysisIntegrity(String id) {
+        return Optional.ofNullable(entityManager.find(Vulnerability.class, id))
+                .map(v -> new AnalysisIntegrity(v.iaEvidenceSignature != null, analysisSigner.verify(v),
+                        v.iaEvidenceSignature));
     }
 
     /** Resuelve el activo dueño de un IP:puerto con las mismas reglas que el ingest de Nessus. */

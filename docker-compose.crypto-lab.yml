@@ -1,0 +1,69 @@
+name: argus-crypto-lab
+services:
+  mysql:
+    build: ./crypto-lab/mysql
+    environment:
+      MYSQL_DATABASE: argus_crypto
+      MYSQL_USER: argus
+      MYSQL_PASSWORD: ${ARGUS_LAB_DB_PASSWORD:?Run New-CryptoLab.ps1 first}
+      MYSQL_ROOT_PASSWORD: ${ARGUS_LAB_ROOT_PASSWORD:?Run New-CryptoLab.ps1 first}
+    command:
+      - --require-secure-transport=ON
+      - --tls-version=TLSv1.3
+      - --ssl-ca=/etc/argus/tls/ca.pem
+      - --ssl-cert=/etc/argus/tls/cert.pem
+      - --ssl-key=/etc/argus/tls/key.pem
+    ports: ["127.0.0.1:13307:3306"]
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - mysql_keyring:/var/lib/argus-keyring
+      - ./.certs/crypto-lab/mysql:/etc/argus/tls:ro
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_ROOT_PASSWORD\" mysql -uroot -Nse 'SELECT 1' >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
+  kafka:
+    image: apache/kafka:3.9.0
+    ports: ["127.0.0.1:19093:19093"]
+    environment:
+      CLUSTER_ID: QXJndXNLcmFmdExvY2FsMg
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: SSL://:19093,CONTROLLER://127.0.0.1:29094
+      KAFKA_ADVERTISED_LISTENERS: SSL://localhost:19093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: SSL:SSL,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:29094
+      KAFKA_INTER_BROKER_LISTENER_NAME: SSL
+      KAFKA_SSL_CLIENT_AUTH: required
+      KAFKA_SSL_PROTOCOL: TLSv1.3
+      KAFKA_SSL_ENABLED_PROTOCOLS: TLSv1.3
+      KAFKA_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM: https
+      KAFKA_SSL_KEYSTORE_TYPE: PKCS12
+      KAFKA_SSL_KEYSTORE_FILENAME: identity.p12
+      KAFKA_SSL_KEYSTORE_CREDENTIALS: store-password
+      KAFKA_SSL_KEY_CREDENTIALS: store-password
+      KAFKA_SSL_TRUSTSTORE_TYPE: PKCS12
+      KAFKA_SSL_TRUSTSTORE_FILENAME: trust.p12
+      KAFKA_SSL_TRUSTSTORE_CREDENTIALS: store-password
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    volumes:
+      - ./.certs/crypto-lab/kafka:/etc/kafka/secrets:ro
+      - ./.certs/crypto-lab/client:/etc/argus/client:ro
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-broker-api-versions.sh", "--bootstrap-server", "localhost:19093", "--command-config", "/etc/argus/client/client.properties"]
+      interval: 10s
+      timeout: 12s
+      retries: 12
+      start_period: 20s
+
+volumes:
+  mysql_data:
+  mysql_keyring:

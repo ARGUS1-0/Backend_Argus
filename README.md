@@ -178,6 +178,8 @@ const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/v1/vulnerabiliti
 
 ## Pruebas
 
+Para probar TLS, autenticación TLS mutua, tablas cifradas, firma de análisis y cifrado por campo, usa el [laboratorio de cifrado](docs/crypto-lab.md). Tiene sus propios contenedores, puertos y volúmenes.
+
 - Unitarias: `./mvnw test`
 - De punta a punta contra Kafka y MySQL locales: `./mvnw verify -DskipITs=false` (requiere el compose levantado)
 

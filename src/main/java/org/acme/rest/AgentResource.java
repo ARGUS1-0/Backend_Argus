@@ -93,6 +93,13 @@ public class AgentResource {
         return gateway.context(id).map(AgentFindingContext::stix).orElseThrow(() -> notFound(id));
     }
 
+    @GET
+    @Path("/findings/{id}/analysis/integrity")
+    @Operation(summary = "Verify the backend signature on the stored analysis receipt")
+    public AgentGatewayService.AnalysisIntegrity analysisIntegrity(@PathParam("id") String id) {
+        return gateway.analysisIntegrity(id).orElseThrow(() -> notFound(id));
+    }
+
     @POST
     @Path("/findings/{id}/analysis")
     @Consumes(MediaType.APPLICATION_JSON)

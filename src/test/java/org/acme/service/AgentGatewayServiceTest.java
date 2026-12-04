@@ -32,6 +32,7 @@ class AgentGatewayServiceTest {
         vulnerability = redis();
         when(entityManager.find(Vulnerability.class, "v-1")).thenReturn(vulnerability);
         service = new AgentGatewayService();
+        service.analysisSigner = mock(org.acme.security.AnalysisSigner.class);
         service.entityManager = entityManager;
     }
 
